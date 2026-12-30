@@ -16,7 +16,13 @@ AUDIO_DEVICE_LOCK = threading.Lock()
 
 
 class DuplexAudio:
+    """Simultaneous microphone and speaker stream, exchanged in 20 ms blocks.
+
+    The PortAudio callback runs in its own thread; captured blocks are handed over to
+    the asyncio loop.
+    """
     def __init__(self, sounddevice, echo_enabled):
+        """Open the default devices; must be called inside a running event loop."""
         self.loop = asyncio.get_running_loop()
         self.captured = asyncio.Queue(maxsize=6)
         self.playback = deque(maxlen=6)
@@ -32,6 +38,11 @@ class DuplexAudio:
             raise
 
     def callback(self, incoming, outgoing, frames, times, status):
+        """PortAudio callback: play the next block and queue the cleaned microphone
+        block.
+
+        Must never wait. Silence is played when no block is ready.
+        """
         try:
             outgoing[:, 0] = self.playback.popleft()
         except IndexError:
@@ -55,11 +66,13 @@ class DuplexAudio:
         self.loop.call_soon_threadsafe(self.enqueue, microphone)
 
     def enqueue(self, packet):
+        """Queue a captured block, dropping the oldest one to keep latency low."""
         if self.captured.full():
             self.captured.get_nowait()
         self.captured.put_nowait(packet)
 
     def close(self):
+        """Close the stream and the echo canceller."""
         try:
             if self.stream is not None:
                 self.stream.close()
@@ -71,6 +84,11 @@ class DuplexAudio:
 class RtcCall:
     """Run one call in a worker. Qt never runs ICE or opens audio devices."""
     def __init__(self, signal, failed, *, initiator, echo_enabled):
+        """Prepare a call; start() runs it.
+
+        signal(kind, sdp) sends signaling to the other station and failed(message)
+        reports an error; both are called from the worker thread.
+        """
         self.signal = signal
         self.failed = failed
         self.initiator = initiator
@@ -82,9 +100,11 @@ class RtcCall:
         self.thread = threading.Thread(target=self.run, name='intercom-rtc', daemon=True)
 
     def start(self):
+        """Start the worker thread."""
         self.thread.start()
 
     def receive(self, message):
+        """Pass a signaling message from any thread to the call."""
         def enqueue():
             if not self.messages.full():
                 self.messages.put_nowait(message)
@@ -94,6 +114,7 @@ class RtcCall:
             pass
 
     def stop(self):
+        """Request the end of the call from any thread, without waiting."""
         self.stopping.set()
         try:
             self.loop.call_soon_threadsafe(self.cancel)
@@ -101,10 +122,12 @@ class RtcCall:
             pass
 
     def cancel(self):
+        """Cancel the call; runs on the call's event loop."""
         if self.task:
             self.task.cancel()
 
     def run(self):
+        """Worker thread body: run the call and report an unexpected failure."""
         try:
             if not self.stopping.is_set():
                 self.task = self.loop.create_task(self.with_audio_device())
@@ -119,6 +142,7 @@ class RtcCall:
             self.loop.close()
 
     async def with_audio_device(self):
+        """Wait until a previous call has released the audio devices, then run."""
         while not AUDIO_DEVICE_LOCK.acquire(blocking=False):
             await asyncio.sleep(.025)
         try:
@@ -127,6 +151,10 @@ class RtcCall:
             AUDIO_DEVICE_LOCK.release()
 
     async def session(self):
+        """Negotiate WebRTC, exchange audio until the call ends, then clean up.
+
+        Uses no ICE servers, so only stations on the same network can connect.
+        """
         import sounddevice
         from aiortc import (MediaStreamTrack, RTCConfiguration, RTCPeerConnection,
                             RTCRtpSender, RTCSessionDescription)
@@ -142,6 +170,7 @@ class RtcCall:
         failure = None
 
         class Microphone(MediaStreamTrack):
+            """WebRTC track fed with captured microphone blocks."""
             kind = 'audio'
             pts = 0
 
@@ -159,6 +188,7 @@ class RtcCall:
                 return frame
 
         async def play(track):
+            """Play the remote track and signal when the first audio arrives."""
             nonlocal failure
             resampler = AudioResampler(format='s16', layout='mono', rate=SAMPLE_RATE)
             pending = bytearray()
@@ -180,6 +210,7 @@ class RtcCall:
                 terminal.set()
 
         async def negotiate():
+            """Exchange the SDP offer and answer; the initiator sends the offer."""
             if self.initiator:
                 await peer.setLocalDescription(await peer.createOffer())
                 self.signal('rtc_offer', peer.localDescription.sdp)
@@ -246,6 +277,7 @@ class RtcCall:
 
 
 def smoke_test():
+    """Check that all native audio libraries load; needs no audio devices."""
     from aiortc import RTCRtpSender
     from sounddevice import get_portaudio_version
     from av import Codec

@@ -12,13 +12,16 @@ def utc_date_bounds(start, end):
 
 
 class HistoryBus(C.QObject):
+    """Carries query results from a worker thread to the GUI thread."""
     done=C.Signal(object,object)
 
 
 class EventHistoryDialog(W.QDialog):
+    """Paged browser of system events with date and event type filters."""
     PAGE_SIZE=500
 
     def __init__(self,db,operator,parent=None):
+        """Build the window and run the first search once it is shown."""
         super().__init__(parent)
         self.db=db;self.operator=operator;self.offset=0;self.busy=False;self.loaded=False
         self.setWindowTitle('Historia logów systemowych');self.resize(1100,650)
@@ -65,16 +68,19 @@ class EventHistoryDialog(W.QDialog):
         self.filters=None;C.QTimer.singleShot(0,self.search)
 
     def select_all(self, checked):
+        """Check or uncheck every event type."""
         for checkbox in self.type_checks.values():
             with C.QSignalBlocker(checkbox):
                 checkbox.setChecked(checked)
         self.update_type_label()
 
     def update_type_label(self):
+        """Show how many event types are selected on the filter button."""
         count=sum(checkbox.isChecked() for checkbox in self.type_checks.values())
         self.types.setText('Typy zdarzeń: '+('wszystkie' if count==len(self.type_checks) else str(count)))
 
     def search(self):
+        """Freeze the current filters and load the first page."""
         if self.busy:return
         start,end=self.start.date().toPython(),self.end.date().toPython()
         if start>end:
@@ -85,10 +91,15 @@ class EventHistoryDialog(W.QDialog):
         self.offset=0;self.fetch()
 
     def page(self, direction):
+        """Go one page forward (1) or back (-1) using the frozen filters."""
         if self.busy:return
         self.offset=max(0,self.offset+direction*self.PAGE_SIZE);self.fetch()
 
     def fetch(self):
+        """Load the current page in a worker thread.
+
+        One extra row is requested to find out whether a next page exists.
+        """
         self.busy=True
         for control in (self.apply,self.start,self.end,self.types,self.previous,self.next):control.setEnabled(False)
         self.status.setText('Wczytywanie historii…')
@@ -104,6 +115,7 @@ class EventHistoryDialog(W.QDialog):
         threading.Thread(target=work,daemon=True).start()
 
     def completed(self,result,error):
+        """Show the loaded page or an error; build the type filter on the first load."""
         self.busy=False
         for control in (self.apply,self.start,self.end,self.types):control.setEnabled(True)
         if error:

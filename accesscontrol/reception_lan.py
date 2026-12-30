@@ -11,14 +11,22 @@ from .resilient import ResilientDatabase
 
 
 class ReceptionLAN(C.QObject):
+    """Connects a call at the entrance with the reception station over LAN.
+
+    Combines the control link (IntercomLink), voice (RtcCall) and the doorbell. On the
+    controller it carries out reception's requests; at reception it mirrors the
+    controller's state. Its methods run in the GUI thread.
+    """
     incoming=C.Signal(str,str,object)
     audio_event=C.Signal(object,str,str)
 
     def __init__(self,window):
+        """window is the MainWindow providing the database, permissions and log."""
         super().__init__(window)
         self.window=window
         self.link=None
         self.mode='off'
+        # Changes with every connection, so events of a previous one can be recognized.
         self.epoch=''
         self.peer_operator=None
         self.peer_bell_session=None
@@ -38,6 +46,7 @@ class ReceptionLAN(C.QObject):
         self.incoming.connect(self.receive)
 
     def start(self,mode,host,port,token):
+        """Connect as 'controller' or 'reception'; 'off' only disconnects."""
         self.stop()
         self.mode=mode
         if mode=='off': return
@@ -55,6 +64,7 @@ class ReceptionLAN(C.QObject):
         self.link.start()
 
     def stop(self):
+        """Disconnect and forget the state of the other station."""
         self.remote_bell.stop()
         self.bell_session=uuid.uuid4().hex
         self.peer_bell_session=None
@@ -69,6 +79,10 @@ class ReceptionLAN(C.QObject):
         self.awaiting=0
 
     def state(self):
+        """Return the call state: local, or received from the controller.
+
+        At reception a state older than 4 s counts as no connection.
+        """
         if self.mode=='reception':
             if self.link and self.link.connected and time.monotonic()-self.remote_at<4:
                 return self.remote
@@ -77,14 +91,17 @@ class ReceptionLAN(C.QObject):
         return db.reception_state() if isinstance(db,ResilientDatabase) else dict(enabled=False,call=None)
 
     def command(self,value):
+        """Send a control message; False when it could not be queued."""
         return self.link.command(value) if self.link else False
 
     def operator_changed(self):
+        """Invalidate bells meant for the previous operator and announce the new one."""
         self.remote_bell.stop()
         self.bell_session=uuid.uuid4().hex
         self.last_subscribe=0
 
     def forward_bell(self,path,session):
+        """Send the doorbell sound to reception, if it still is the same session."""
         # Capture role/session at button press; never replay a bell after reconnect.
         if self.mode!='controller' or not self.link or not self.link.connected or not session:
             return
@@ -98,11 +115,13 @@ class ReceptionLAN(C.QObject):
             raise ValueError('Zdalny dzwonek: połączenie jest zajęte lub niedostępne.')
 
     def show_controller_notice(self, message):
+        """Show a temporary message on the controller."""
         if self.mode == 'controller':
             seconds = self.window.settings['message_display_seconds']
             self.controller_notice = (message, time.monotonic() + seconds)
 
     def controller_status(self):
+        """Return the call status text for the controller, or ''."""
         if self.mode != 'controller':
             return ''
         state = self.state()
@@ -117,9 +136,11 @@ class ReceptionLAN(C.QObject):
         return ''
 
     def audio_ready(self, call_id):
+        """Return True when both stations can hear each other in this call."""
         return self.audio_id == call_id and self.local_audio_ready and self.peer_audio_ready
 
     def close_audio(self):
+        """End the voice connection; the call itself may continue."""
         audio, self.audio = self.audio, None
         self.audio_id = None
         self.local_audio_ready = self.peer_audio_ready = False
@@ -127,6 +148,7 @@ class ReceptionLAN(C.QObject):
             audio.stop()
 
     def start_audio(self, call_id):
+        """Start a voice connection for a call; the controller initiates it."""
         self.close_audio()
         audio = RtcCall(
             lambda kind, sdp: self.audio_event.emit(audio, kind, sdp),
@@ -139,6 +161,10 @@ class ReceptionLAN(C.QObject):
         audio.start()
 
     def on_audio_event(self, audio, kind, value):
+        """Handle an event of the current voice connection and send it to the peer.
+
+        Events of connections already replaced are ignored.
+        """
         if self.audio is not audio:
             return
         if kind == 'rtc_offer':
@@ -160,11 +186,13 @@ class ReceptionLAN(C.QObject):
         self.window.log('Interkom: '+error,'error')
 
     def reception_permission_lost(self):
+        """End the conversation when reception is no longer authorized."""
         if self.audio is not None:
             self.show_controller_notice('Recepcja niedostępna')
         self.stop_call_audio()
 
     def stop_call_audio(self):
+        """Mark the conversation as inactive on this side and close the audio."""
         db=self.window.db
         if self.mode=='controller' and isinstance(db,ResilientDatabase) and db.reception_call:
             db.reception_call['intercom']=False
@@ -173,6 +201,7 @@ class ReceptionLAN(C.QObject):
         self.close_audio()
 
     def receive(self,epoch,kind,value):
+        """Handle a link event in the GUI thread; events of old connections are ignored."""
         if epoch!=self.epoch: return
         w=self.window
         if kind=='status':
@@ -215,6 +244,11 @@ class ReceptionLAN(C.QObject):
             self.handle_command(value)
 
     def handle_command(self,message):
+        """Handle a control message from the other station.
+
+        The controller does not trust the sender: it checks the operator's permission in
+        its own database and accepts actions only from that operator.
+        """
         w=self.window
         kind=message.get('type')
         if kind == 'rtc_audio_ready':
@@ -324,6 +358,10 @@ class ReceptionLAN(C.QObject):
                 w.log('Interkom: '+str(message.get('error','Błąd audio')),'error')
 
     def action(self,action):
+        """Send a reception action to the controller; False when it is not possible.
+
+        Only one action can wait for confirmation, for at most 5 s.
+        """
         state=self.state()
         if self.mode!='reception' or not state.get('call') or self.awaiting:return False
         if action=='intercom':
@@ -340,6 +378,10 @@ class ReceptionLAN(C.QObject):
         return sent
 
     def pump(self):
+        """Periodic work: announce the operator, publish state and video, match audio.
+
+        Called every 100 ms by the main window.
+        """
         now=time.monotonic()
         w=self.window
         if self.awaiting and now>self.awaiting:

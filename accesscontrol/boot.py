@@ -9,6 +9,15 @@ from .power import read_ac_power
 
 
 def boot_system(config, password, report):
+    """Run the startup self-test in a worker thread and return what was started.
+
+    Checks power, SQL, the SD card, cameras and models in that order, reporting each
+    step through report(message, kind). A failed step is reported and does not stop the
+    remaining checks.
+
+    Returns a dict with db, service, devices, models_ok and sql_error. db and service
+    are None when neither SQL nor a local user copy is available.
+    """
     report('BOOT: sprawdzanie zasilania…','technical')
     power=read_ac_power()
     report('Zasilanie: '+('podstawowe' if power is True else 'awaryjne — bateria' if power is False else 'stan niedostępny'),'info')

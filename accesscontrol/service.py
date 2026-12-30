@@ -11,7 +11,13 @@ from .enrollment_scan import analyze_enrollment_frame
 
 
 class AccessService:
+    """Runs an entry attempt: cameras, recognition, liveness, decision and PIN.
+
+    Long methods run in worker threads. Setting cancel interrupts a scan; pending holds
+    an attempt that is waiting for a PIN.
+    """
     def __init__(self, db, config):
+        """Prepare the service; cameras and models are started separately."""
         self.db=db
         self.config=config
         self.cameras=[]
@@ -25,6 +31,11 @@ class AccessService:
         self.last_quality={}
 
     def start_cameras(self, devices):
+        """Use exactly the given cameras.
+
+        Those already running are kept and only reconfigured; the others are stopped.
+        Each device needs the 'id' assigned by register_cameras().
+        """
         existing={c.device['identifier']:c for c in self.cameras}
         cameras=[]
         for device in devices:
@@ -42,11 +53,17 @@ class AccessService:
         self.last_states={}
 
     def stop_cameras(self):
+        """Stop all cameras."""
         for camera in self.cameras:
             camera.stop()
         self.cameras=[]
 
     def load_models(self):
+        """Load recognition and liveness models; return the recognition model
+        identifier.
+
+        Both are replaced together, only after both have loaded correctly.
+        """
         directory=model_directory()
         engine=FaceEngine(directory/'face_detection_yunet_2023mar.onnx',directory/'face_recognition_sface_2021dec.onnx')
         antispoof=AntiSpoofEngine(model_directory()/MODEL_NAME)
@@ -54,6 +71,10 @@ class AccessService:
         return self.engine.identifier
 
     def snapshots(self,settings,*,copy_frame=True):
+        """Return the current state and frame of every camera.
+
+        With copy_frame=False frames are shared and must not be modified.
+        """
         if self.simulate_camera_failure and len(self.cameras)==2:
             return [dict(device=c.device,state='unavailable',frame=None,error='Symulacja awarii kamery')
                     for c in self.cameras]
@@ -62,10 +83,15 @@ class AccessService:
         return [c.snapshot(settings['camera_failure_timeout_seconds'],copy_frame=False) for c in self.cameras]
 
     def pin_only(self,settings):
+        """Return True when both cameras are down and entry by PIN alone is allowed."""
         states=self.snapshots(settings)
         return len(states)==2 and all(s['state']=='unavailable' for s in states)
 
     def service_scan(self, operator, settings):
+        """Service test of models and cameras; return a list of faults, empty if none.
+
+        It does not recognize anyone and creates no entry attempt.
+        """
         if 'service.mode' not in self.db.permissions(operator):
             raise PermissionError('Brak uprawnienia do trybu serwisowego.')
         self.cancel.clear()
@@ -115,6 +141,16 @@ class AccessService:
         return None
 
     def scan(self, progress=None):
+        """Run one entry attempt and return its outcome and reason.
+
+        Collects frames until liveness is verified, an attack is detected or time runs
+        out, and then applies decide_face(). With both cameras down it asks for a PIN
+        straight away. progress receives (kind, details, recipients) messages for the
+        screen; without it there is no smile challenge.
+
+        On an unexpected error the attempt is closed with 'error' and the exception is
+        raised again.
+        """
         if self.pending:
             self.cancel_pending('cancelled')
         self.cancel.clear()
@@ -138,6 +174,7 @@ class AccessService:
                 raise ValueError('Enroll at least one face for the current recognition model.')
             deadline=time.monotonic()+settings['scan_timeout_seconds']
             image_check=ScanImageCheck()
+            # Cameras for which this attempt was already prolonged.
             extended=set()
             def check_images(snapshots):
                 nonlocal deadline
@@ -219,6 +256,8 @@ class AccessService:
                                     # and keeps the longer smile challenge.
                                     pad_stop_at=time.monotonic()+(0.25 if not progress else 0.5)
                         gate_obs=obs
+                        # A completed smile challenge replaces an uncertain liveness result,
+                        # never a 'spoof' one.
                         if smile_seen and obs.get('antispoof',{}).get('state') not in ('live','spoof'):
                             gate_obs=dict(obs,antispoof=dict(obs['antispoof'],state='live'))
                         obs['pad_verified']=gate.update(gate_obs,stamp)
@@ -245,6 +284,8 @@ class AccessService:
             else:
                 if time.monotonic()>=deadline:
                     verified=False
+                # Order matters: signs of an attack come first, then problems the person can
+                # fix.
                 if border_rejected:
                     decision=Decision('denied','presentation_border_suspected')
                 elif pad_rejected:
@@ -285,6 +326,11 @@ class AccessService:
             self.active_attempt=None
 
     def submit_pin(self,pin):
+        """Check the PIN of the pending attempt and return its outcome and reason.
+
+        The attempt is cancelled when time ran out or, for PIN-only entry, when a camera
+        has started working again.
+        """
         pending=self.pending
         if not pending:
             raise ValueError('Start a new entry attempt.')
@@ -302,11 +348,18 @@ class AccessService:
         return dict(outcome=outcome,reason=reason)
 
     def cancel_pending(self,reason='cancelled'):
+        """Close the attempt waiting for a PIN, if any."""
         if self.pending:
             self.db.finish_attempt(self.pending['aid'],Decision('retry',reason))
             self.pending=None
 
     def enrollment_sample(self,camera_id,*,analyze=False):
+        """Analyse the current frame for enrollment.
+
+        Returns the embedding, face boxes and quality, with an explanation for the user
+        and a diagnostic text. analyze=True also measures sharpness and smile, needed
+        only while scanning.
+        """
         if self.engine is None:
             raise ValueError('Najpierw wczytaj modele rozpoznawania.')
         snapshot=next((c.snapshot() for c in self.cameras if c.device['id']==camera_id),None)
@@ -377,6 +430,7 @@ class AccessService:
                     quality_issue=quality_issue)
 
     def enroll(self,operator,user,camera_id):
+        """Save the face from the current frame for an existing person."""
         if self.engine is None:
             self.load_models()
         sample=self.enrollment_sample(camera_id)
@@ -385,6 +439,10 @@ class AccessService:
         self.db.enroll(operator,user,sample['model'],sample['embedding'])
 
     def camera_changes(self,settings):
+        """Return new camera events since the last call.
+
+        Low image quality is reported at most once a minute for each camera.
+        """
         changes=[]
         for snapshot in self.snapshots(settings):
             cid=snapshot['device']['id']

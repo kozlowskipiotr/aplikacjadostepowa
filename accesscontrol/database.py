@@ -19,11 +19,13 @@ from .rules import HASHER, validate_pin, verify_pin, validate_settings
 
 
 def rows(cursor):
+    """Return all rows of a cursor as a list of dicts."""
     columns = [c[0] for c in cursor.description]
     return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
 
 def escape_odbc(value):
+    """Quote a connection string value, so it cannot add other parameters."""
     return '{' + str(value).replace('}', '}}') + '}'
 
 
@@ -53,6 +55,7 @@ def write_sql_diagnostic(config, stage, error=None, status='failure'):
 
 
 def sql_failure_reason(error):
+    """Guess a Polish explanation of a connection error from its text."""
     text=str(error).lower()
     if '18456' in text or 'login failed' in text:
         return 'SQL Server odrzucił logowanie. Dokładny powód odmowy (State i Reason) jest w logu SQL Server'
@@ -67,7 +70,14 @@ def sql_failure_reason(error):
 
 
 class Database:
+    """Direct access to SQL Server: people, roles, settings, entries and events.
+
+    Public methods open a connection each time and run in one transaction. Methods
+    taking an operator check that operator's permission inside the same transaction.
+    Static methods taking cur run within the caller's transaction.
+    """
     def __init__(self, config, password=''):
+        """Store connection parameters; nothing is connected yet."""
         self.config = dict(config)
         self.password = password
         self._login_lock=threading.Lock()
@@ -94,6 +104,12 @@ class Database:
                 ole32.CoUninitialize()
 
     def connect(self, master=False, autocommit=False):
+        """Open a connection, unless an earlier login was refused.
+
+        A refused login (with an SQL account also a failed first connection) is
+        remembered and not repeated, so background checks cannot lock the SQL account.
+        The user retries through a new Database object.
+        """
         with self._login_lock:
             if not self.config.get('integrated',True) and not self.password:
                 raise RuntimeError('Nie można połączyć z SQL. Brak hasła — pominięto połączenie.')
@@ -102,6 +118,7 @@ class Database:
             return self._connect(master,autocommit)
 
     def _connect(self, master, autocommit):
+        """Build the connection string, connect and log the result without the password."""
         cfg = self.config
         parts = {'DRIVER': cfg.get('driver', 'ODBC Driver 18 for SQL Server'),
                  'SERVER': cfg['server'], 'DATABASE': 'master' if master else cfg['database'],
@@ -136,6 +153,7 @@ class Database:
 
     @contextmanager
     def transaction(self):
+        """Context manager giving a cursor; commits on success, rolls back on error."""
         with self._com_scope():
             connection = self.connect()
             try:
@@ -150,11 +168,17 @@ class Database:
                 connection.close()
 
     def read(self, sql, *parameters):
+        """Run a query in its own transaction and return rows as dicts."""
         with self.transaction() as cur:
             return rows(cur.execute(sql, *parameters))
 
     @staticmethod
     def lock(cur, name):
+        """Take an exclusive named lock held until the end of the transaction.
+
+        Serializes related changes made by several stations. Raises RuntimeError after
+        waiting 10 s.
+        """
         result = cur.execute("DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=?, "
                              "@LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=10000; SELECT @r", name).fetchval()
         if result < 0:
@@ -162,6 +186,7 @@ class Database:
 
     @staticmethod
     def authorize(cur, operator, permission):
+        """Raise PermissionError unless the active operator has the permission."""
         found = cur.execute('''SELECT 1 FROM dbo.operators o
             JOIN dbo.role_permissions rp ON rp.role_id=o.role_id
             JOIN dbo.permissions p ON p.id=rp.permission_id
@@ -171,6 +196,7 @@ class Database:
 
     @staticmethod
     def event(cur, kind, details, operator=None, user=None, attempt=None, camera=None, severity='info', recipients=()):
+        """Write a system event and its simulated notifications; return the event id."""
         eid = cur.execute('''INSERT dbo.system_events(event_type,severity,operator_id,subject_user_id,
             access_attempt_id,camera_id,details_json) OUTPUT INSERTED.id VALUES (?,?,?,?,?,?,?)''',
             kind, severity, operator, user, attempt, camera, json.dumps(details, ensure_ascii=False)).fetchval()
@@ -179,9 +205,15 @@ class Database:
         return eid
 
     def test(self):
+        """Return the database name and server version."""
         return self.read('SELECT DB_NAME() AS database_name, @@VERSION AS server_version')[0]
 
     def initialize(self, operator=None, create_database=False, progress=None):
+        """Create or upgrade the schema and add missing built-in data.
+
+        Can be repeated safely: existing data is kept. If operators already exist, the
+        caller needs 'settings.manage'. progress receives a message before every step.
+        """
         report=progress or (lambda message:None)
         report('SQL: sprawdzanie parametrów inicjalizacji.')
         name = self.config['database']
@@ -230,6 +262,7 @@ class Database:
 
     @staticmethod
     def write_settings(cur, settings, operator):
+        """Store a new settings revision and update the current values; return its id."""
         revision = cur.execute('INSERT dbo.settings_revisions(operator_id,settings_json) OUTPUT INSERTED.id VALUES (?,?)', operator, json.dumps(settings)).fetchval()
         for key, value in settings.items():
             encoded = json.dumps({'value': value})
@@ -241,12 +274,14 @@ class Database:
         return revision
 
     def settings(self):
+        """Return (revision id, settings) of the latest revision."""
         data = self.read('SELECT TOP(1) id,settings_json FROM dbo.settings_revisions ORDER BY id DESC')
         if not data:
             raise RuntimeError('Initialize the database first.')
         return data[0]['id'], effective_settings(json.loads(data[0]['settings_json']))
 
     def save_settings(self, operator, settings):
+        """Validate and save settings as a new revision, recording the change."""
         validate_settings(settings)
         with self.transaction() as cur:
             self.authorize(cur, operator, 'settings.manage')
@@ -256,16 +291,21 @@ class Database:
             self.event(cur, 'settings_changed', {'before': json.loads(old), 'after': settings, 'revision': revision}, operator)
 
     def operators(self):
+        """Return active operators with their role names."""
         return self.read('''SELECT o.id,o.login,o.display_name,r.name AS role_name FROM dbo.operators o
             JOIN dbo.roles r ON r.id=o.role_id WHERE o.is_active=1 ORDER BY o.id''')
 
     def permissions(self, operator):
+        """Return the set of permission codes of an active operator."""
         return {r['code'] for r in self.read('''SELECT p.code FROM dbo.operators o
             JOIN dbo.role_permissions rp ON rp.role_id=o.role_id JOIN dbo.permissions p ON p.id=rp.permission_id
             WHERE o.id=? AND o.is_active=1''', operator)}
 
     @staticmethod
     def seed_zone_permissions(cur):
+        """Apply the zone and schedule scripts and grant new permissions to
+        Administrator.
+        """
         cur.execute(resource_path('sql/008_custom_zones.sql').read_text(encoding='utf-8'))
         cur.execute(resource_path('sql/009_availability.sql').read_text(encoding='utf-8'))
         for code in ('users.zones','controllers.zones','zones.manage'):
@@ -274,6 +314,11 @@ class Database:
 
     @staticmethod
     def seed_demo_roles(cur):
+        """Bring built-in roles up to date and make sure each has an operator.
+
+        A custom role that already uses a built-in name is left alone; the built-in one
+        then gets a '(Demo n)' suffix.
+        """
         cur.execute(resource_path('sql/004_demo_roles.sql').read_text(encoding='utf-8'))
         cur.execute(resource_path('sql/007_remove_non_grata.sql').read_text(encoding='utf-8'))
         for code in ('history.view','service.mode','security.alerts','reception.control'):
@@ -322,19 +367,23 @@ class Database:
 
     @staticmethod
     def read_availability(cur):
+        """Return schedules as {controller key: policy}."""
         return {r[0]:json.loads(r[1]) for r in cur.execute('SELECT controller_key,policy_json FROM dbo.controller_availability')}
 
     def availability_policies(self, operator):
+        """Return all schedules; requires 'settings.manage'."""
         with self.transaction() as cur:
             self.authorize(cur,operator,'settings.manage')
             return self.read_availability(cur)
 
     def availability_controllers(self, operator):
+        """Return controllers that can be given a schedule."""
         with self.transaction() as cur:
             self.authorize(cur,operator,'settings.manage')
             return rows(cur.execute('SELECT CONVERT(varchar(36),controller_id) AS controller_id,name FROM dbo.controller_heartbeats ORDER BY name'))
 
     def save_availability(self, operator, controllers, policy):
+        """Save a schedule for controllers, or delete it when policy is None."""
         targets={availability_key(c) for c in controllers}
         if not targets or ('*' in targets and len(targets)>1):
             raise ValueError('Wybierz wszystkie lub konkretne manipulatory.')
@@ -345,6 +394,7 @@ class Database:
             for target in targets:
                 if target!='*' and not cur.execute('SELECT 1 FROM dbo.controller_heartbeats WHERE controller_id=?',target).fetchone():
                     raise ValueError('Nieznany manipulator.')
+            # A global policy cannot be mixed with individual ones in a single save.
             # Applying a global policy replaces prior individual policies, as explicitly requested.
             if '*' in targets: cur.execute('DELETE dbo.controller_availability')
             for target in targets:
@@ -354,9 +404,11 @@ class Database:
             self.event(cur,'availability_changed',{'controllers':sorted(targets),'policy':clean},operator)
 
     def zones(self):
+        """Return all access zones."""
         return self.read('SELECT id,name FROM dbo.access_zones ORDER BY id')
 
     def create_zone(self,operator,name):
+        """Add a zone with a unique name and return its id."""
         from .zones import validate_zone_name
         name=validate_zone_name(name)
         with self.transaction() as cur:
@@ -371,11 +423,17 @@ class Database:
             return zone_id
 
     def controllers(self, operator):
+        """Return registered controllers with their assigned zone."""
         with self.transaction() as cur:
             self.authorize(cur,operator,'controllers.zones')
             return rows(cur.execute('SELECT c.controller_id,c.name,z.zone_id AS zone_id FROM dbo.controller_heartbeats c LEFT JOIN dbo.controller_zones z ON z.controller_id=c.controller_id ORDER BY c.name'))
 
     def save_controller_zone(self, operator, controller_id, zone_id):
+        """Assign a controller to a zone, or detach it when zone_id is None.
+
+        The event stores names as they are now, so history stays readable after
+        renaming.
+        """
         with self.transaction() as cur:
             self.authorize(cur,operator,'controllers.zones')
             self.lock(cur,'FaceAccessControl.Credentials')
@@ -394,6 +452,7 @@ class Database:
                 'operator_name':actor[0],'operator_login':actor[1]},operator)
 
     def save_user_zones(self, operator, user, zones):
+        """Replace the set of zones a person may enter."""
         with self.transaction() as cur:
             self.authorize(cur,operator,'users.zones')
             self.lock(cur,'FaceAccessControl.Credentials')
@@ -402,6 +461,7 @@ class Database:
             self.write_user_zones(cur,operator,user,zones)
 
     def write_user_zones(self,cur,operator,user,zones):
+        """Replace a person's zones within an open transaction."""
         zones=sorted(set(zones))
         known={row[0] for row in cur.execute('SELECT id FROM dbo.access_zones')}
         if any(z not in known for z in zones):raise ValueError('Nieprawidłowa strefa.')
@@ -410,12 +470,14 @@ class Database:
         self.event(cur,'user_zones_changed',{'zone_ids':zones},operator,user)
 
     def people(self, operator):
+        """Return people who are not deleted, with their zones as 'id,id'."""
         with self.transaction() as cur:
             self.authorize(cur, operator, 'users.view')
             return rows(cur.execute("SELECT id,first_name,last_name,status,(SELECT STRING_AGG(CONVERT(varchar(10),zone_id),',') FROM dbo.user_zones WHERE user_id=dbo.users.id) AS zone_ids FROM dbo.users WHERE status<>'deleted' ORDER BY id"))
 
     @staticmethod
     def check_enrollment(cur, model, embedding, user, approved, person_name, *, rename=False):
+        """Check a face against other people's templates; see check_face_conflicts()."""
         settings = cur.execute('SELECT TOP(1) settings_json FROM dbo.settings_revisions ORDER BY id DESC').fetchval()
         threshold = json.loads(settings).get('face_grant_threshold', DEFAULT_SETTINGS['face_grant_threshold'])
         templates = cur.execute("""SELECT u.id,u.first_name,u.last_name,f.embedding
@@ -424,6 +486,11 @@ class Database:
         return check_face_conflicts(embedding, templates, threshold, approved, person_name=person_name, rename=rename)
 
     def save_person(self, operator, first, last, status='active', user=None, pin=None, model=None, embedding=None, zones=None, *, approved=()):
+        """Create a person (user=None) or edit an existing one; return the person's id.
+
+        A new person needs a PIN and face templates, and everything is saved together or
+        not at all. approved lists the face conflicts accepted by the operator.
+        """
         if not first.strip() or not last.strip() or status not in ('active','blocked'):
             raise ValueError('Provide first name, last name and a valid status.')
         editing = user is not None
@@ -455,6 +522,8 @@ class Database:
             elif not editing:
                 try:
                     self.authorize(cur,operator,'users.zones')
+                    # New people get the reception zone by default if the operator may assign
+                    # zones.
                     initial_zones=[1]
                 except PermissionError:
                     initial_zones=[]
@@ -470,24 +539,31 @@ class Database:
 
     @staticmethod
     def require_available_pin(cur, user, pin):
+        """Raise ValueError if the PIN is weak or belongs to someone else.
+
+        PIN hashes are salted, so every stored hash has to be checked in turn.
+        """
         validate_pin(pin)
         for row in cur.execute('SELECT user_id,pin_verifier FROM dbo.user_credentials').fetchall():
             if row[0] != user and verify_pin(row[1], pin):
                 raise ValueError('This PIN is already assigned. Choose another code.')
 
     def check_registration_pin(self, operator, pin):
+        """Check a PIN before enrollment starts, without saving anything."""
         with self.transaction() as cur:
             self.authorize(cur, operator, 'users.create')
             self.require_available_pin(cur, None, pin)
 
     @staticmethod
     def set_pin_in_transaction(cur, user, pin):
+        """Store the Argon2 hash of a person's PIN within an open transaction."""
         Database.require_available_pin(cur, user, pin)
         encoded = HASHER.hash(pin)
         cur.execute('''UPDATE dbo.user_credentials SET pin_verifier=?,changed_at=SYSUTCDATETIME() WHERE user_id=?;
             IF @@ROWCOUNT=0 INSERT dbo.user_credentials(user_id,pin_verifier) VALUES (?,?)''', encoded,user,user,encoded)
 
     def change_pin(self, operator, user, pin):
+        """Set a new PIN for a person."""
         validate_pin(pin)
         with self.transaction() as cur:
             self.authorize(cur, operator, 'pins.change')
@@ -498,6 +574,7 @@ class Database:
             self.event(cur,'pin_changed',{},operator,user)
 
     def test_pin(self, operator, user, pin):
+        """Return True if the PIN belongs to the person; the check itself is logged."""
         with self.transaction() as cur:
             self.authorize(cur,operator,'pins.test')
             row=cur.execute('SELECT pin_verifier FROM dbo.user_credentials WHERE user_id=?',user).fetchone()
@@ -506,6 +583,10 @@ class Database:
             return result
 
     def delete_person(self, operator, user):
+        """Delete a person's PIN and face templates and anonymize the record.
+
+        The row itself remains, because the entry history refers to it.
+        """
         with self.transaction() as cur:
             self.authorize(cur,operator,'users.delete')
             self.lock(cur,'FaceAccessControl.Credentials')
@@ -516,6 +597,7 @@ class Database:
 
     @staticmethod
     def validate_embeddings(model,embedding):
+        """Return face templates as a 2-D float32 array or raise ValueError."""
         if not isinstance(model,str) or not model.strip() or embedding is None:
             raise ValueError('Najpierw dodaj twarz. Osoba nie została zapisana.')
         try:
@@ -531,6 +613,7 @@ class Database:
         raise ValueError('Niepoprawny wzorzec twarzy. Dodaj twarz ponownie.')
 
     def write_templates(self,cur,operator,user,model,embeddings,matches):
+        """Insert face templates as little-endian float32 and log the enrollment."""
         for embedding in embeddings:
             cur.execute("""INSERT dbo.face_templates(user_id,model_identifier,embedding,embedding_format,embedding_dimension)
                 VALUES (?,?,?,'float32-le',?)""",user,model,embedding.astype('<f4').tobytes(),int(embedding.size))
@@ -538,6 +621,7 @@ class Database:
                                         'accepted_face_matches':matches},operator,user)
 
     def enroll(self, operator, user, model, embedding, *, approved=()):
+        """Replace a person's face templates for the given recognition model."""
         embedding=self.validate_embeddings(model,embedding)
         with self.transaction() as cur:
             self.authorize(cur,operator,'users.edit')
@@ -550,16 +634,23 @@ class Database:
             self.write_templates(cur,operator,user,model,embedding,matches)
 
     def templates(self, model):
+        """Return templates of the given model for people who are not deleted.
+
+        Blocked people are included, so they are recognized and refused as blocked.
+        """
         return self.read('''SELECT f.user_id,f.embedding,f.embedding_dimension,u.status FROM dbo.face_templates f
             JOIN dbo.users u ON u.id=f.user_id WHERE f.model_identifier=? AND u.status<>'deleted' ''',model)
 
     def roles(self):
+        """Return all roles."""
         return self.read('SELECT id,name,is_builtin FROM dbo.roles ORDER BY id')
 
     def role_codes(self, role):
+        """Return the set of permission codes of a role."""
         return {x['code'] for x in self.read('SELECT p.code FROM dbo.role_permissions rp JOIN dbo.permissions p ON p.id=rp.permission_id WHERE rp.role_id=?',role)}
 
     def save_role(self, operator, name, codes, role=None):
+        """Create a custom role or replace the name and permissions of one."""
         if not name.strip() or not set(codes)<=set(PERMISSIONS):
             raise ValueError('Invalid role name or permissions.')
         if 'users.zones' in codes and 'users.view' not in codes:
@@ -581,6 +672,7 @@ class Database:
             self.event(cur,'role_saved',{'role_id':role,'permissions':sorted(codes)},operator)
 
     def delete_role(self, operator, role):
+        """Delete a custom role that no operator uses."""
         with self.transaction() as cur:
             self.authorize(cur,operator,'roles.manage')
             self.lock(cur,'FaceAccessControl.Roles')
@@ -597,6 +689,7 @@ class Database:
             self.event(cur,'role_deleted',{'role_id':role,'name':name},operator)
 
     def save_operator(self, operator, login, display, role, target=None):
+        """Create or edit an operator, always keeping one built-in Administrator."""
         if not login.strip() or not display.strip():
             raise ValueError('Provide login and display name.')
         with self.transaction() as cur:
@@ -606,6 +699,7 @@ class Database:
                 admin_role=cur.execute("SELECT id FROM dbo.roles WHERE name='Administrator' AND is_builtin=1").fetchval()
                 old=cur.execute('SELECT role_id FROM dbo.operators WHERE id=?',target).fetchval()
                 count=cur.execute('SELECT COUNT(*) FROM dbo.operators WHERE role_id=? AND is_active=1',admin_role).fetchval()
+                # Without this check nobody could manage the system any more.
                 if old==admin_role and role!=admin_role and count<=1:
                     raise ValueError('Keep at least one built-in Administrator operator.')
                 cur.execute('UPDATE dbo.operators SET login=?,display_name=?,role_id=?,updated_at=SYSUTCDATETIME() WHERE id=?',login,display,role,target)
@@ -614,6 +708,7 @@ class Database:
             self.event(cur,'operator_saved',{'target_id':target,'role_id':role},operator)
 
     def register_cameras(self, operator, devices):
+        """Enable exactly the given cameras and return them with database ids."""
         with self.transaction() as cur:
             self.authorize(cur,operator,'settings.manage')
             self.lock(cur,'FaceAccessControl.Cameras')
@@ -631,12 +726,14 @@ class Database:
             return output
 
     def history(self, operator):
+        """Return the last 500 entry attempts."""
         with self.transaction() as cur:
             self.authorize(cur,operator,'history.view')
             return rows(cur.execute('''SELECT TOP(500) a.id,a.started_at,u.first_name,u.last_name,a.method,a.decision,a.reason_code,a.zone_id
                 FROM dbo.access_attempts a LEFT JOIN dbo.users u ON u.id=a.user_id ORDER BY a.id DESC'''))
 
     def diagnostic_scope(self, cur, operator):
+        """Return the event types the operator may see; None means all."""
         try:
             self.authorize(cur,operator,'diagnostics.view')
         except PermissionError:
@@ -645,6 +742,7 @@ class Database:
         return None
 
     def event_types(self, operator):
+        """Return the event types present in the log that the operator may see."""
         with self.transaction() as cur:
             scope=self.diagnostic_scope(cur,operator)
             query='SELECT DISTINCT event_type FROM dbo.system_events'
@@ -653,6 +751,12 @@ class Database:
             return [r[0] for r in cur.execute(query+' ORDER BY event_type',*(scope or ())).fetchall()]
 
     def events(self, operator, since=None, until=None, event_types=None, offset=0, limit=500):
+        """Return a page of events, newest first, within the operator's scope.
+
+        since is inclusive and until exclusive, both in UTC. An event with several
+        notifications gives several rows. For a Service operator personal data is
+        removed from the result.
+        """
         with self.transaction() as cur:
             scope=self.diagnostic_scope(cur,operator)
             if scope is not None:
@@ -682,6 +786,7 @@ class Database:
             return result
 
     def security_alerts(self, operator):
+        """Return the last 500 alerts sent to security, with acknowledgements."""
         with self.transaction() as cur:
             self.authorize(cur,operator,'security.alerts')
             marks=','.join('?' for _ in SECURITY_ALERTS)
@@ -699,9 +804,11 @@ class Database:
                 ORDER BY e.created_at DESC,e.id DESC""",*SECURITY_ALERTS))
 
     def security_details(self, details):
+        """Add a photo to alert details if extended alerts are enabled."""
         return expanded_alert(details, bool(self.config.get('extended_security_alerts')),getattr(self,'capture_security_photo',None))
 
     def acknowledge_security_alert(self, operator, event_id):
+        """Record who acknowledged an alert; the first acknowledgement is kept."""
         with self.transaction() as cur:
             self.authorize(cur,operator,'security.alerts')
             self.lock(cur,'FaceAccessControl.SecurityAlerts')
@@ -714,12 +821,19 @@ class Database:
                 INSERT dbo.security_alert_acknowledgements(event_id,operator_id) VALUES (?,?)""",event_id,event_id,operator)
 
     def start_attempt(self, method, revision):
+        """Create a pending entry attempt and return its id."""
         with self.transaction() as cur:
             aid=cur.execute("INSERT dbo.access_attempts(method,decision,settings_revision_id,controller_id) OUTPUT INSERTED.id VALUES (?,'pending',?,?)",method,revision,self.config.get('controller_id')).fetchval()
             self.event(cur,'access_started',{'method':method},attempt=aid)
             return aid
 
     def finish_attempt(self, aid, decision, observations=()):
+        """Save the decision and camera observations; return the final (outcome,
+        reason).
+
+        The person's status is read again, so somebody blocked during the scan is
+        refused.
+        """
         with self.transaction() as cur:
             self.lock(cur,'FaceAccessControl.Credentials')
             current=cur.execute('SELECT decision FROM dbo.access_attempts WITH (UPDLOCK) WHERE id=?',aid).fetchval()
@@ -755,6 +869,12 @@ class Database:
             return outcome,reason
 
     def submit_pin(self, aid, pin, settings):
+        """Verify the PIN of a pending attempt; return (outcome, reason).
+
+        Checks the lockout and the schedule before the PIN itself. For face_pin attempts
+        the PIN must belong to the recognized person or to one of the similar
+        candidates.
+        """
         with self.transaction() as cur:
             self.lock(cur,'FaceAccessControl.Credentials')
             settings=effective_settings(settings)
@@ -764,6 +884,7 @@ class Database:
             method,_,expected,prior,controller=row
             if method not in ('pin','face_pin'):
                 raise ValueError('PIN is not enabled for this attempt.')
+            # Wrong PINs are counted separately for each controller (see scope).
             # Legacy direct-SQL callers use the durable SQL journal. The desktop
             # uses ResilientDatabase and its independent encrypted controller guard.
             scope='(a.controller_id=CAST(? AS uniqueidentifier) OR (a.controller_id IS NULL AND CAST(? AS uniqueidentifier) IS NULL))'
@@ -807,20 +928,24 @@ class Database:
             return outcome,reason
 
     def record_power_event(self, kind, observed_at, percent=None, simulated=False):
+        """Record a power event for the client and the service."""
         details=power_event_details(kind,observed_at,percent,simulated)
         with self.transaction() as cur:
             self.event(cur,kind,details,severity=POWER_EVENTS[kind],recipients=('client','service'))
 
     def record_start_spam(self):
+        """Record an alert about repeated start requests."""
         with self.transaction() as cur:
             self.event(cur,'login_start_spam',self.security_details({'presses':5,'window_seconds':10,'quiet_seconds':30}),
                        severity='warning',recipients=('security',))
 
     def camera_event(self, camera, kind, details, recipients=()):
+        """Record an event concerning a camera."""
         with self.transaction() as cur:
             self.event(cur,kind,self.security_details(details) if 'security' in recipients else details,camera=camera,severity='warning' if recipients else 'info',recipients=recipients)
 
     def expire_stale_attempts(self):
+        """Close attempts left pending for over 660 s, e.g. after a crash."""
         with self.transaction() as cur:
             # All configured scan/PIN timeouts are capped at 300 seconds.
             expired=cur.execute("SELECT id FROM dbo.access_attempts WITH (UPDLOCK) WHERE decision='pending' AND started_at<DATEADD(second,-660,SYSUTCDATETIME())").fetchall()
@@ -829,6 +954,7 @@ class Database:
                 self.event(cur,'access_interrupted',{},attempt=row[0],severity='warning')
 
     def apply_retention(self,operator):
+        """Delete attempts and events older than the retention period; return the count."""
         with self.transaction() as cur:
             self.authorize(cur,operator,'settings.manage')
             settings=json.loads(cur.execute('SELECT TOP(1) settings_json FROM dbo.settings_revisions ORDER BY id DESC').fetchval())
@@ -854,6 +980,7 @@ class Database:
             return count
 
     def ensure_edge_schema(self):
+        """Apply schema updates needed by controllers; safe to repeat."""
         with self.transaction() as cur:
             self.lock(cur,'FaceAccessControl.Schema')
             cur.execute(resource_path('sql/002_edge.sql').read_text(encoding='utf-8'))
@@ -862,6 +989,10 @@ class Database:
             self.seed_demo_roles(cur)
 
     def offline_snapshot(self):
+        """Return everything a controller needs to work without SQL.
+
+        The result holds PIN hashes and face templates; callers store it only encrypted.
+        """
         with self.transaction() as cur:
             self.lock(cur,'FaceAccessControl.Credentials')
             settings=cur.execute('SELECT TOP(1) id,settings_json FROM dbo.settings_revisions ORDER BY id DESC').fetchone()
@@ -945,6 +1076,8 @@ class Database:
             for event in record.get('events',[]):
                 if event['version']<=previous:
                     continue
+                # Events sent with an earlier version of this record are already in SQL. The
+                # access event is rewritten below, because SQL may have changed the decision.
                 kind=event['kind']; details=dict(event.get('details',{})); recipients=event.get('recipients',())
                 if event['version']==version and kind.startswith('access_') and kind!='access_started':
                     kind='access_'+outcome; details['reason']=reason
@@ -961,12 +1094,14 @@ class Database:
             return outcome,reason
 
     def heartbeat(self, controller_id, name, simulated=False, ip_address=None):
+        """Record that a controller is alive, registering it on first contact."""
         with self.transaction() as cur:
             self.lock(cur,'FaceAccessControl.Heartbeat')
             cur.execute("UPDATE dbo.controller_heartbeats SET name=?,last_seen_at=SYSUTCDATETIME(),simulated_offline=?,ip_address=? WHERE controller_id=?; IF @@ROWCOUNT=0 INSERT dbo.controller_heartbeats(controller_id,name,last_seen_at,simulated_offline,ip_address) VALUES (?,?,SYSUTCDATETIME(),?,?)",
                         name,simulated,ip_address,controller_id,controller_id,name,simulated,ip_address)
 
     def reception_controller_ip(self):
+        """Return the address of the most recently seen reception controller, or None."""
         with self.transaction() as cur:
             row=cur.execute('''SELECT TOP(1) h.ip_address
                 FROM dbo.controller_heartbeats h
@@ -976,6 +1111,12 @@ class Database:
             return row[0] if row else None
 
     def reception_peer(self, endpoint_id, mode, address, port, pairing, controller_id=None):
+        """Announce this intercom station and return addresses of matching stations.
+
+        pairing is a hash of the shared code, so the code itself never reaches SQL.
+        Stations silent for 30 s are removed. A controller given by controller_id is
+        also assigned to the reception zone.
+        """
         with self.transaction() as cur:
             self.lock(cur,'FaceAccessControl.IntercomEndpoints')
             if mode=='controller' and controller_id:
@@ -998,6 +1139,11 @@ class Database:
             return list(dict.fromkeys((ip,int(port)) for ip,port in peers))
 
     def check_controller_heartbeats(self):
+        """Return controllers and record an event when one goes offline or returns.
+
+        A controller counts as offline after 24 h without contact, or when this is
+        simulated.
+        """
         with self.transaction() as cur:
             self.lock(cur,'FaceAccessControl.Heartbeat')
             result=rows(cur.execute("SELECT controller_id,name,ip_address,last_seen_at,simulated_offline,alert_active,CASE WHEN simulated_offline=1 OR last_seen_at<DATEADD(hour,-24,SYSUTCDATETIME()) THEN 1 ELSE 0 END AS offline FROM dbo.controller_heartbeats"))

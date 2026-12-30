@@ -24,10 +24,16 @@ from accesscontrol.rules import raw_score, score_percent
 
 VERSION = '1.1.0'
 DURATION = 30
+# Seconds between samples; with DURATION this gives about 100 samples.
 INTERVAL = 0.3
 
 
 def summarize(samples, margin):
+    """Return score statistics and the proposed threshold.
+
+    The proposal is the lowest accepted score minus margin, given only for 20 or more
+    accepted samples.
+    """
     scores = [s['score'] for s in samples if s['accepted']]
     if not scores:
         return {'accepted': 0, 'proposed_threshold': None}
@@ -38,16 +44,21 @@ def summarize(samples, margin):
 
 
 class Task(QThread):
+    """Runs one action in a background thread and reports through signals."""
     result = Signal(object)
     failed = Signal(str)
     update = Signal(object)
 
     def __init__(self, action):
+        """action receives this task, so it can report progress and check for
+        cancellation.
+        """
         super().__init__()
         self.action = action
         self.camera = None
 
     def run(self):
+        """Run the action and emit result or failed."""
         try:
             self.result.emit(self.action(self))
         except Exception as exc:
@@ -55,6 +66,11 @@ class Task(QThread):
 
 
 def collect(task, context, person, device, stage, margin):
+    """Compare camera frames with a stored template for 30 s and return a report.
+
+    Runs in a Task thread. Returns None when cancelled. Every sample is kept in the
+    report with the reason for its rejection, if any.
+    """
     engine, pad, settings = context['engine'], context['pad'], context['settings']
     baseline = np.frombuffer(person['embedding'], dtype='<f4').copy()
     norm = np.linalg.norm(baseline)
@@ -133,7 +149,9 @@ def collect(task, context, person, device, stage, margin):
 
 
 class Window(QWidget):
+    """Calibration window; it only reads the database."""
     def __init__(self):
+        """Build the form and connect to the database once it is shown."""
         super().__init__()
         self.setWindowTitle('Kalibracja twarzy — '+VERSION)
         self.resize(880, 820)
@@ -195,6 +213,7 @@ class Window(QWidget):
         QTimer.singleShot(0,self.load)
 
     def busy(self, active):
+        """Enable or disable controls depending on whether a task is running."""
         for w in (self.reload,self.operator,self.person,self.device,self.stage,self.margin): w.setEnabled(not active)
         self.start.setEnabled(not active and self.person.count()>0 and self.device.count()>0)
         self.choose_mode.setEnabled(not active and self.device.count()>0)
@@ -202,6 +221,7 @@ class Window(QWidget):
         self.export.setEnabled(not active and self.report is not None)
 
     def launch(self, action, callback):
+        """Run an action in a Task; callback receives its result."""
         self.busy(True)
         self.task=Task(action)
         self.task.result.connect(callback)
@@ -211,6 +231,7 @@ class Window(QWidget):
         self.task.start()
 
     def finished(self):
+        """Restore the controls after a task and load people if that was waiting."""
         self.preview_timer.stop()
         self.busy(False)
         if self.pending_people:
@@ -218,6 +239,7 @@ class Window(QWidget):
             QTimer.singleShot(0,self.load_people)
 
     def load(self):
+        """Connect using the main application's configuration and load the models."""
         if self.task and self.task.isRunning(): return
         self.report=None; self.person.clear(); self.device.clear(); self.context=None
         self.choose_mode.setEnabled(False); self.start.setEnabled(False); self.export.setEnabled(False)
@@ -241,6 +263,7 @@ class Window(QWidget):
         except Exception as exc: self.failure(str(exc))
 
     def loaded(self, context):
+        """Show operators and cameras after connecting."""
         self.context=context
         self.operator.blockSignals(True); self.operator.clear()
         for o in context['operators']: self.operator.addItem(o['display_name'],o['id'])
@@ -252,6 +275,7 @@ class Window(QWidget):
         self.pending_people=True
 
     def load_people(self):
+        """Load stored templates visible to the selected operator."""
         if not self.context or self.operator.currentData() is None: return
         if self.task and self.task.isRunning(): return
         operator=self.operator.currentData(); context=self.context
@@ -267,10 +291,12 @@ class Window(QWidget):
         self.launch(query,self.people_loaded)
 
     def people_loaded(self, people):
+        """Fill the list of templates."""
         for p in people: self.person.addItem(f"{p['name']} — wzorzec {p['template_id']}",p)
         if not people: self.status.setText('Brak wzorców zgodnych z modelem SFace z tego folderu.')
 
     def capture_profile(self, device):
+        """Return camera settings, including a mode chosen in this window."""
         identifier = device['identifier']
         profile = dict(camera_profile(self.context['config'], identifier))
         if identifier in self.camera_modes:
@@ -278,6 +304,7 @@ class Window(QWidget):
         return profile
 
     def update_camera_mode(self):
+        """Show the mode chosen for the selected camera."""
         device = self.device.currentData()
         if device is None:
             self.capture_info.clear()
@@ -286,12 +313,14 @@ class Window(QWidget):
         self.capture_info.setText('Wybrany tryb: ' + mode_text(mode))
 
     def probe_camera_modes(self):
+        """Read the modes offered by the selected camera."""
         device = self.device.currentData()
         if device is not None:
             self.launch(lambda task: probe_capabilities(device),
                         lambda capabilities: self.select_camera_mode(device, capabilities))
 
     def select_camera_mode(self, device, capabilities):
+        """Let the user choose one of the reported modes, for this session only."""
         modes = capabilities['modes']
         if not modes:
             QMessageBox.information(self,'Tryb kamery',capabilities['error'] or 'Brak dostępnych trybów.')
@@ -305,6 +334,7 @@ class Window(QWidget):
             self.update_camera_mode()
 
     def begin(self):
+        """Start a calibration session."""
         self.report=None; self.log.clear(); self.progress.setValue(0)
         context=self.context; person=self.person.currentData(); device=self.device.currentData()
         device=dict(device,capture=self.capture_profile(device))
@@ -318,6 +348,7 @@ class Window(QWidget):
         self.preview_timer.start(max(16,round(1000 / mode['fps'])))
 
     def refresh_preview(self):
+        """Draw the latest frame and the actual camera parameters."""
         camera = self.task.camera if self.task else None
         if camera is None:
             return
@@ -346,6 +377,7 @@ class Window(QWidget):
                 self.capture_info.setText(info)
 
     def update_sample(self, update):
+        """Show the progress and the result of the latest sample."""
         if 'sample' in update:
             s=update['sample']; score=f" | podobieństwo {s['score']:.2f}" if 'score' in s else ''
             self.progress.setValue(int(update['seconds']))
@@ -353,6 +385,7 @@ class Window(QWidget):
             self.log.appendPlainText(f"{s['seconds']:5.1f} s | {s['reason']}{score}")
 
     def completed(self, report):
+        """Show the session summary and the proposed threshold."""
         if report is None:
             self.status.setText('Anulowano. Nie zapisano sesji.'); return
         self.report=report; self.progress.setValue(30)
@@ -371,6 +404,7 @@ class Window(QWidget):
         self.log.appendPlainText('Odrzucone: '+json.dumps(report['rejected'],ensure_ascii=False))
 
     def save(self):
+        """Save the report as JSON; it contains biometric vectors."""
         path,_=QFileDialog.getSaveFileName(self,'Zapisz dump — zawiera wektory biometryczne',
             f"kalibracja_{self.report['user_id']}_{datetime.now():%Y%m%d_%H%M%S}.json",'JSON (*.json)')
         if path:
@@ -380,14 +414,17 @@ class Window(QWidget):
             except Exception as exc: self.failure(str(exc))
 
     def cancel(self):
+        """Ask the running task to stop."""
         if self.task: self.task.requestInterruption()
         self.status.setText('Kończenie operacji…')
 
     def failure(self, message):
+        """Show and log an error."""
         self.status.setText('Błąd: '+message)
         self.log.appendPlainText('Błąd: '+message)
 
     def closeEvent(self,event):
+        """Stop a running task before closing the window."""
         if self.task and self.task.isRunning():
             self.cancel(); event.ignore()
             self.task.finished.connect(self.close)
@@ -395,6 +432,7 @@ class Window(QWidget):
 
 
 def main():
+    """Start the calibration application."""
     app=QApplication(sys.argv)
     if '--smoke-test' in sys.argv:
         # Exercise widget construction without SQL, keyring or camera access.

@@ -7,6 +7,11 @@ REPORT_FORMAT = 'face-access-calibration-v1'
 
 
 def load_threshold_proposal(path, expected_model):
+    """Read a calibration report and return (raw SFace threshold, decision points).
+
+    Raises ValueError unless the report has the expected format, comes from the same
+    recognition model and is based on at least 20 accepted samples.
+    """
     try:
         report = json.loads(Path(path).read_text(encoding='utf-8-sig'))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:

@@ -27,7 +27,9 @@ def parse_browser_reply(packet):
 
 
 class SqlServerPicker(W.QComboBox):
+    """Server address field whose list is filled by searching the local network."""
     def __init__(self, value):
+        """value is the initially shown server address."""
         super().__init__()
         self.setEditable(True)
         self.setInsertPolicy(W.QComboBox.InsertPolicy.NoInsert)
@@ -48,14 +50,17 @@ class SqlServerPicker(W.QComboBox):
         self.setEditText(value)
 
     def wheelEvent(self, event):
+        """Do not change the server when the form is scrolled."""
         event.ignore()
 
     def showPopup(self):
+        """Start a search when the list is opened."""
         if not self.timer.isActive():
             self.start_discovery()
         super().showPopup()
 
     def start_discovery(self):
+        """Ask SQL Browser services on all local IPv4 networks; answers take 1.2 s."""
         self.endpoints.clear()
         if self.count() == 1 and self.itemData(0) is None:
             self.set_rows([], 'Wyszukiwanie serwerów SQL…')
@@ -70,10 +75,13 @@ class SqlServerPicker(W.QComboBox):
                                  and not entry.ip().isLoopback() and not entry.broadcast().isNull())
         self.timer.start(1200)
         for address in addresses:
+            # SQL Server Resolution Protocol: 0x02 is a broadcast query, 0x03 a query to one
+            # host.
             self.socket.writeDatagram(b'\x02', N.QHostAddress(address), BROWSER_PORT)
         self.socket.writeDatagram(b'\x03', N.QHostAddress.SpecialAddress.LocalHost, BROWSER_PORT)
 
     def read_replies(self):
+        """Collect answers, at most 64 packets at once and 100 servers in total."""
         for _ in range(64):
             if not self.socket.hasPendingDatagrams():
                 return
@@ -85,11 +93,13 @@ class SqlServerPicker(W.QComboBox):
                         self.endpoints.setdefault(key, (host, instance, tcp_port))
 
     def finish_discovery(self):
+        """Show the servers found."""
         self.socket.close()
         self.set_rows([self.endpoints[key] for key in sorted(self.endpoints)],
                       'Nie znaleziono serwerów SQL — wpisz adres ręcznie')
 
     def set_rows(self, endpoints, empty_message):
+        """Replace the list without changing the text typed by the user."""
         current_text = self.currentText()
         blocker = C.QSignalBlocker(self)
         # Keep at least one row while updating an open popup.
@@ -107,6 +117,7 @@ class SqlServerPicker(W.QComboBox):
         blocker.unblock()
 
     def select_endpoint(self, index):
+        """Put the chosen 'host,port' into the field."""
         endpoint = self.itemData(index)
         if endpoint:
             self.setEditText(endpoint)

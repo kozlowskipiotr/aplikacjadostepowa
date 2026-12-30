@@ -8,15 +8,25 @@ from cryptography.fernet import Fernet, InvalidToken
 
 
 class CardError(OSError):
+    """The card cannot be read or written."""
     pass
 
 
 class CardFull(CardError):
+    """There is no room for a safe write."""
     pass
 
 
 class VirtualSD:
+    """Folder acting as the controller's SD card, with every file encrypted.
+
+    'users' holds the copy of users, 'access_log' one file per journal record.
+    """
     def __init__(self, root, identity, capacity=64*1024*1024, key=None):
+        """identity ties the card to one database; capacity is in bytes.
+
+        failed and full switch on failure simulations. Without key the OS vault is used.
+        """
         self.root=Path(root)
         self.identity=identity
         self.capacity=int(capacity)
@@ -27,6 +37,10 @@ class VirtualSD:
         self.last_cleaned=0
 
     def _ready(self):
+        """Prepare the key and folders, or raise CardError.
+
+        If encrypted files exist but their key is gone, no new key is created.
+        """
         if self.failed:
             raise CardError('Karta SD niedostępna (symulacja).')
         try:
@@ -47,9 +61,11 @@ class VirtualSD:
             raise CardError('Nie można otworzyć karty SD lub klucza szyfrowania.') from exc
 
     def used(self):
+        """Return the size of all files on the card in bytes."""
         return sum(p.stat().st_size for p in self.root.rglob('*') if p.is_file()) if self.root.exists() else 0
 
     def status(self):
+        """Return used, capacity, percent and free; free also respects the real disk."""
         with self.lock:
             self._ready()
             used=self.capacity if self.full else self.used()
@@ -58,6 +74,7 @@ class VirtualSD:
                     'free':min(max(0,self.capacity-used),free)}
 
     def _decode(self, path):
+        """Decrypt a file, checking that it belongs to this database."""
         try:
             payload=json.loads(self.cipher.decrypt(path.read_bytes()))
             if payload['identity']!=self.identity:
@@ -83,6 +100,7 @@ class VirtualSD:
             return self.last_cleaned
 
     def _write(self, path, data):
+        """Encrypt and atomically write a file, raising CardFull when it will not fit."""
         self._ready()
         token=self.cipher.encrypt(json.dumps({'identity':self.identity,'data':data},ensure_ascii=False,
             default=lambda x:x.isoformat(),separators=(',',':')).encode('utf-8'))
@@ -99,10 +117,12 @@ class VirtualSD:
             temporary.unlink(missing_ok=True)
 
     def save_users(self, snapshot):
+        """Replace the copy of users."""
         with self.lock:
             self._write(self.root/'users'/'users.enc',snapshot)
 
     def load_users(self):
+        """Return the copy of users, or raise CardError when there is none."""
         with self.lock:
             self._ready()
             path=self.root/'users'/'users.enc'
@@ -111,18 +131,21 @@ class VirtualSD:
             return self._decode(path)
 
     def write_record(self, record, synced=False):
+        """Write a journal record under its UUID, replacing an earlier version."""
         import uuid
         filename=str(uuid.UUID(record['id']))+'.enc'
         with self.lock:
             self._write(self.root/'access_log'/filename,dict(record,synced=synced))
 
     def records(self, pending_only=False):
+        """Return journal records, optionally only those not yet in SQL."""
         with self.lock:
             self._ready()
             data=[self._decode(p) for p in sorted((self.root/'access_log').glob('*.enc'))]
             return [r for r in data if not pending_only or not r.get('synced')]
 
     def acknowledge(self, record):
+        """Mark a record as saved in SQL."""
         with self.lock:
             self._ready()
             path=self.root/'access_log'/(record['id']+'.enc')
@@ -135,6 +158,7 @@ class VirtualSD:
                     path.unlink(missing_ok=True)
 
     def check_write(self):
+        """Write a test file, clean up if necessary and return the card status."""
         with self.lock:
             self._ready()
             if self.full:

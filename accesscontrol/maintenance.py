@@ -7,6 +7,11 @@ from .config import APP_DIR
 
 
 def _initialize_worker(channel, config, password, operator, create_database):
+    """Child process: initialize the database and send progress through the pipe.
+
+    Every step is also written to sql-initialization.log, which survives a native crash
+    of the process.
+    """
     APP_DIR.mkdir(parents=True, exist_ok=True)
     with (APP_DIR/'sql-initialization.log').open('a', encoding='utf-8', buffering=1) as trace:
         faulthandler.enable(trace, all_threads=True)
@@ -85,13 +90,16 @@ def run_isolated(target, args=(), progress=None, timeout=120):
 
 
 def initialize_database(config, password, operator=None, create_database=False, progress=None):
+    """Create or upgrade the schema in a separate process."""
     return run_isolated(_initialize_worker, (config,password,operator,create_database), progress)
 
 
 def _ping_worker(channel):
+    """Minimal child process used by the smoke test."""
     channel.send(('ok', None))
     channel.close()
 
 
 def smoke_test():
+    """Check that child processes start correctly in a packaged build."""
     run_isolated(_ping_worker, timeout=30)

@@ -29,7 +29,13 @@ def face_blob(frame, box, crop_scale=2.7):
 
 
 class AntiSpoofEngine:
+    """Ensemble of two MiniFASNet models that must agree a face is live."""
     def __init__(self, path):
+        """Load both ONNX models after verifying their pinned SHA-256 checksums.
+
+        path points at the V2 model; the V1SE model is expected in the same folder.
+        Raises ValueError when a file is missing or altered.
+        """
         path = Path(path)
         self.models=[]
         for model_path,expected,scale in [(path,MODEL_SHA256,2.7),(path.parent/SECOND_MODEL_NAME,SECOND_MODEL_SHA256,4.0)]:
@@ -42,6 +48,11 @@ class AntiSpoofEngine:
         self.identifier='MiniFASNetV2+V1SE'
 
     def evaluate(self, frame, box, threshold):
+        """Classify one detected face as 'live', 'spoof' or 'uncertain'.
+
+        Returns the state together with the combined and per-model scores for
+        diagnostics.
+        """
         results=[]
         with self.lock:
             for net,scale,name,digest in self.models:
@@ -49,9 +60,12 @@ class AntiSpoofEngine:
                 logits=net.forward().reshape(-1)
                 if logits.size!=3 or not np.isfinite(logits).all():
                     raise ValueError('Niepoprawny wynik modelu antyspoofingowego: '+name)
+                # Softmax; class 1 is "live", classes 0 and 2 are attack types.
                 scores=np.exp(logits-logits.max())
                 scores/=scores.sum()
                 results.append(dict(model=name,sha256=digest,live_score=float(scores[1]),attack_score=float(scores[[0,2]].max())))
+        # Pessimistic combination: the least convinced model decides about "live" and the most
+        # suspicious one about "spoof".
         live=min(r['live_score'] for r in results)
         attack=max(r['attack_score'] for r in results)
         state='live' if live>=threshold else ('spoof' if attack>=threshold else 'uncertain')
@@ -61,9 +75,16 @@ class AntiSpoofEngine:
 class FrameGate:
     """Require fresh, consecutive live samples from the same camera and candidate."""
     def __init__(self):
+        """Start with no samples; state is kept separately for each camera."""
         self.samples = {}
 
     def update(self, observation, timestamp):
+        """Record one observation and return True once its camera is verified as live.
+
+        Verification needs at least five live samples spread over 0.6 s. A gap above
+        0.75 s or a different matched person restarts the count; any non-live result
+        clears it.
+        """
         cid = observation['camera_id']
         pad = observation.get('antispoof', {})
         previous = self.samples.get(cid)

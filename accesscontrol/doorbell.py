@@ -9,10 +9,12 @@ MAX_SOUND_BYTES=16_000_000
 
 
 def reception_selected(operators,operator):
+    """Return True when the given operator has the Reception role."""
     return any(row['id']==operator and row.get('role_name')=='Reception' for row in operators)
 
 
 def pack_bell(session,sound):
+    """Build a doorbell message: header length, JSON header, then the WAV data."""
     if len(sound)>MAX_SOUND_BYTES:
         raise ValueError('Plik dzwonka jest za duży do transmisji LAN (maks. 16 MB).')
     header=json.dumps({'session':session,'id':uuid.uuid4().hex}).encode('utf-8')
@@ -20,6 +22,7 @@ def pack_bell(session,sound):
 
 
 def unpack_bell(payload):
+    """Parse and validate a doorbell message; return (header, WAV data)."""
     if len(payload)<4:raise ValueError('Nieprawidłowy dzwonek.')
     length=struct.unpack_from('!I',payload)[0]
     if length>2048 or len(payload)<4+length:raise ValueError('Nieprawidłowy dzwonek.')
@@ -32,11 +35,18 @@ def unpack_bell(payload):
 
 
 class RemoteBell:
+    """Plays each doorbell received over LAN at most once."""
     def __init__(self):
+        """Start with no bells received."""
         self.seen=set()
         self.playing=False
 
     def receive(self,payload,session,enabled,directory):
+        """Play a received bell and return True, or return False when it is not for us.
+
+        Bells from another session and repeated ids are ignored. The sound is cached
+        under its SHA-256 name and older cached sounds are deleted.
+        """
         if not enabled:return False
         header,sound=unpack_bell(payload)
         if header['session']!=session or header['id'] in self.seen:return False
@@ -60,6 +70,7 @@ class RemoteBell:
         return True
 
     def stop(self):
+        """Stop the sound if it was started here (Windows only)."""
         if self.playing:
             try:
                 import winsound

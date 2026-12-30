@@ -4,12 +4,14 @@ RECEPTION_ZONE=1
 
 
 def zone_title(zone,zones=None):
+    """Return a zone as 'id — name'; None means not assigned."""
     if zone is None:return 'Nieprzypisana'
     names=ZONES if zones is None else zones
     return f'{zone} — {names.get(zone,"Strefa niestandardowa")}'
 
 
 def validate_zone_name(name):
+    """Return the name with normalized spaces, or raise ValueError."""
     name=' '.join(name.split())
     if not name or len(name)>100:
         raise ValueError('Nazwa strefy musi mieć od 1 do 100 znaków.')

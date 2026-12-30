@@ -10,6 +10,7 @@ from .config import NEUTRAL_TEMPLATE_LIMIT
 
 @lru_cache(maxsize=1)
 def smile_classifier():
+    """Load OpenCV's smile classifier once; None when the file is unavailable."""
     path=Path(cv2.data.haarcascades)/'haarcascade_smile.xml'
     return cv2.CascadeClassifier(str(path)) if path.is_file() else None
 
@@ -28,6 +29,9 @@ def face_luminance(frame, box):
 
 
 def face_luminance_issue(stats):
+    """Turn face_luminance() statistics into an issue code, or None when exposure is
+    fine.
+    """
     if not stats:
         return 'face_exposure_unknown'
     # Do not use the scene average: a dark room/background is acceptable when
@@ -41,6 +45,11 @@ def face_luminance_issue(stats):
 
 
 def analyze_enrollment_frame(frame, box):
+    """Return (sharpness, smile width) for a detected face.
+
+    Faces that are too small or touch the frame edge give (0.0, None). A width of 0
+    means no smile; None means the smile could not be assessed.
+    """
     x,y,width,height=box
     image_height,image_width=frame.shape[:2]
     if (min(width,height)<64 or x<=1 or y<=1 or x+width>=image_width-1
@@ -60,14 +69,18 @@ def analyze_enrollment_frame(frame, box):
 
 
 class EnrollmentScan:
+    """Collects templates in two timed phases: neutral face, then smile."""
     NEUTRAL_SECONDS=3
     SMILE_SECONDS=5
+    # Cosine limits: below SAME_SUBJECT it may be another person; above NEAR_DUPLICATE a
+    # sample adds nothing new.
     SAME_SUBJECT=0.51
     NEAR_DUPLICATE=0.9995
     NEUTRAL_SPACING=0.35
     EARLY_SMILE_SECONDS=0.65
 
     def __init__(self,started_at):
+        """Begin the neutral phase at the given monotonic time."""
         self.phase='neutral'
         self.deadline=started_at+self.NEUTRAL_SECONDS
         self.last_frame=started_at
@@ -77,6 +90,7 @@ class EnrollmentScan:
         self.first_smile_at=None
 
     def add(self,sample):
+        """Keep a sample if it is sharp, recent, well exposed and shows the same person."""
         stamp=sample.get('frame_timestamp',0)
         embedding=sample.get('embedding')
         if (sample['count']!=1 or embedding is None or sample.get('quality_issue')
@@ -100,6 +114,9 @@ class EnrollmentScan:
             self.smiles.append((smile_width,sample['sharpness'],stamp,vector.copy()))
 
     def begin_smile(self,now):
+        """Reduce neutral samples to the sharpest distinct ones and start the smile
+        phase.
+        """
         neutral=[]
         for sharpness,stamp,vector in sorted(self.neutral,key=lambda item:-item[0]):
             if all(abs(stamp-prior_stamp)>=self.NEUTRAL_SPACING
@@ -113,6 +130,11 @@ class EnrollmentScan:
         self.last_frame=now
 
     def result(self):
+        """Return (model identifier, templates): neutral ones plus up to two smiles.
+
+        One smile comes from the first moments and one from later, more pronounced
+        smiling.
+        """
         neutral=[vector for _,_,vector in self.neutral]
         smiles=[]
         if self.first_smile_at is not None:

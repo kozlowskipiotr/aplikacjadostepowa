@@ -12,6 +12,11 @@ DEFAULT_MODE = {'width': 640, 'height': 480, 'fps': 30.0}
 
 
 def normalize_formats(formats):
+    """Turn driver-reported formats into a sorted list of unique camera modes.
+
+    Common FPS values lying inside a driver's range are added and flagged with
+    range_candidate, because the driver does not guarantee them.
+    """
     modes = {}
     for item in formats:
         width, height = int(item['width']), abs(int(item['height']))
@@ -36,6 +41,9 @@ def normalize_formats(formats):
 
 
 def _focus_capability(source):
+    """Read autofocus support and state through the DirectShow IAMCameraControl
+    interface.
+    """
     from ctypes import POINTER, c_long
     from comtypes import IUnknown, GUID, COMMETHOD, HRESULT
 
@@ -61,6 +69,10 @@ def _focus_capability(source):
 
 
 def probe_capabilities(device):
+    """Query a camera's modes and autofocus without starting a video stream.
+
+    Never raises for driver problems: the reason is returned in the 'error' field.
+    """
     result = dict(modes=[], autofocus={'supported': None, 'current': None}, error='')
     if sys.platform != 'win32':
         result['error'] = 'Odczyt możliwości sterownika jest dostępny w Windows (DirectShow).'
@@ -101,12 +113,16 @@ def probe_capabilities(device):
 
 
 def mode_text(mode):
+    """Describe a camera mode in Polish for the user interface."""
     if not mode:
         return 'Domyślny: 640 × 480 / 30 FPS (żądane)'
     return f"{mode['width']} × {mode['height']} / {mode['fps']:g} FPS" + (' · ' + mode['subtype'] if mode.get('subtype') else '') + (' (pośredni FPS — do sprawdzenia)' if mode.get('range_candidate') else '')
 
 
 def read_mode(cap, frame=None):
+    """Read the active mode back from the driver, preferring the real frame size if
+    given.
+    """
     value = int(cap.get(cv2.CAP_PROP_FOURCC))
     subtype = ''.join(chr((value >> (8*i)) & 255) for i in range(4)).strip('\x00')
     return dict(width=int(frame.shape[1] if frame is not None else cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
@@ -120,6 +136,7 @@ def configure_capture(cap, requested, fallback=None):
     previous = fallback or read_mode(cap)
 
     def apply(target):
+        """Request one mode from the driver; the result is verified by the caller."""
         subtype = target.get('subtype', '')
         # OpenCV accepts FOURCC media subtypes; RGB24 etc. are negotiated by the
         # backend. Actual output is always read back and shown separately.

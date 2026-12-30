@@ -5,6 +5,7 @@ from .config import model_directory
 
 
 def sound_directory():
+    """Return the 'sounds' folder next to the application."""
     return model_directory().parent / 'sounds'
 
 
@@ -27,12 +28,14 @@ def sound_reference(value):
 
 
 def sound_path(value):
+    """Convert a saved sound reference to a full path."""
     path=Path(value)
     if path.is_absolute():return path  # Also used by the received WAV cache.
     return sound_directory().parent / sound_reference(value)
 
 
 def validate_sound(path):
+    """Check that the file is a non-empty PCM WAV and return its full path."""
     source = sound_path(path)
     if not source.is_file() or source.suffix.lower() != '.wav':
         raise ValueError('Wybierz istniejący plik WAV (PCM).')
@@ -46,6 +49,7 @@ def validate_sound(path):
 
 
 def play_sound(path):
+    """Play a WAV file without waiting for its end (Windows only)."""
     source = validate_sound(path)
     import winsound
     winsound.PlaySound(source, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)

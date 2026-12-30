@@ -7,7 +7,12 @@ from PySide6.QtMultimedia import QAudioFormat,QAudioSource,QAudioSink,QMediaDevi
 
 
 class IntercomAudio(C.QObject):
+    """Captures and plays intercom voice through Qt audio devices.
+
+    Audio on the wire is mono, 48 kHz, 16-bit; devices may use another format.
+    """
     def __init__(self,send,parent=None):
+        """send is called with every encoded microphone packet."""
         super().__init__(parent)
         self.send=send
         self.source=self.sink=self.reader=self.writer=None
@@ -19,9 +24,11 @@ class IntercomAudio(C.QObject):
 
     @property
     def active(self):
+        """True while the audio devices are open."""
         return self.source is not None
 
     def start(self):
+        """Open the default microphone and speaker; raises ValueError on failure."""
         if self.active: return
         fmt=QAudioFormat()
         fmt.setSampleRate(48000)
@@ -47,6 +54,7 @@ class IntercomAudio(C.QObject):
         self.reader.readyRead.connect(self.capture)
 
     def capture(self):
+        """Cut microphone data into 20 ms packets, encode and send them."""
         if self.reader is None: return
         self.pending.extend(bytes(self.reader.readAll()))
         size=self.input_format.bytesForFrames(max(1,round(self.input_format.sampleRate()*.02)))
@@ -57,6 +65,7 @@ class IntercomAudio(C.QObject):
             self.send(self.codec.encode(self.echo_guard.capture(pcm)))
 
     def receive(self,data):
+        """Decode and play a packet, and tell the echo guard about it."""
         if self.writer is not None and len(data)%2==0:
             output=from_wire(self.codec.decode(data),self.output_format)
             queued=max(0,self.sink.bufferSize()-self.sink.bytesFree())
@@ -65,6 +74,7 @@ class IntercomAudio(C.QObject):
             if written>0:self.echo_guard.observe_playback(data,delay)
 
     def stop(self):
+        """Close both devices and clear buffered audio."""
         if self.source:
             self.source.stop()
             self.source.deleteLater()
@@ -77,17 +87,20 @@ class IntercomAudio(C.QObject):
 
 
 def sample_type(fmt):
+    """Return the NumPy type and full-scale value of a Qt sample format."""
     return {QAudioFormat.UInt8:('u1',128.),QAudioFormat.Int16:('<i2',32768.),
             QAudioFormat.Int32:('<i4',2147483648.),QAudioFormat.Float:('<f4',1.)}[fmt.sampleFormat()]
 
 
 def resample(samples,count):
+    """Change the number of samples by linear interpolation."""
     if len(samples)==count:return samples
     if not len(samples) or count<=0:return np.zeros(max(0,count),dtype=np.float32)
     return np.interp(np.arange(count)*len(samples)/count,np.arange(len(samples)),samples)
 
 
 def to_wire(data,fmt,notch=None):
+    """Convert device audio to mono 48 kHz 16-bit PCM."""
     dtype,scale=sample_type(fmt)
     samples=np.frombuffer(data,dtype=dtype).astype(np.float32)
     if dtype=='u1':samples-=128
@@ -99,6 +112,7 @@ def to_wire(data,fmt,notch=None):
 
 
 def from_wire(data,fmt):
+    """Convert mono 48 kHz 16-bit PCM to the device's format."""
     samples=np.frombuffer(data,dtype='<i2').astype(np.float32)/32768
     samples=resample(samples,round(len(samples)*fmt.sampleRate()/48000))
     samples=np.repeat(samples[:,None],fmt.channelCount(),axis=1).reshape(-1)

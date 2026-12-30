@@ -3,6 +3,7 @@ from .config import resource_path
 
 
 def apply_checkbox_style(app):
+    """Append the shared checkbox style to the application's style sheet."""
     tick = resource_path('assets/check.png').as_posix()
     app.setStyleSheet(app.styleSheet() + """
         QCheckBox::indicator, QMenu::indicator:non-exclusive {

@@ -44,22 +44,27 @@ from .polish import label, details_text, error_text, TIMESTAMP_FORMAT, SETTING_L
 class NoWheelMixin:
     """Let the enclosing scroll area handle wheel input, even while focused."""
     def wheelEvent(self, event):
+        """Pass the event on to the parent widget."""
         event.ignore()
 
 
 class ComboBox(NoWheelMixin, W.QComboBox):
+    """Drop-down list that ignores the mouse wheel."""
     pass
 
 
 class SpinBox(NoWheelMixin, W.QSpinBox):
+    """Integer field that ignores the mouse wheel."""
     pass
 
 
 class DoubleSpinBox(NoWheelMixin, W.QDoubleSpinBox):
+    """Decimal field that ignores the mouse wheel."""
     pass
 
 
 class Bus(C.QObject):
+    """Signals carrying results and messages from worker threads to the GUI thread."""
     done=C.Signal(object,object,object)
     scan_event=C.Signal(object)
     health_event=C.Signal(str,str)
@@ -67,6 +72,7 @@ class Bus(C.QObject):
 
 
 def button(text,callback):
+    """Create a button connected to a callback."""
     result=W.QPushButton(text)
     result.clicked.connect(callback)
     return result
@@ -99,6 +105,7 @@ def form_dialog(parent,title,fields):
 
 
 def choices(items,current=None):
+    """Create a drop-down list from (label, value) pairs."""
     widget=ComboBox()
     for label,value in items:
         widget.addItem(label,value)
@@ -108,13 +115,22 @@ def choices(items,current=None):
 
 
 def secret():
+    """Create a password field."""
     field=W.QLineEdit()
     field.setEchoMode(W.QLineEdit.Password)
     return field
 
 
 class MainWindow(W.QMainWindow):
+    """Main window: controller, management, configuration, schedule and diagnostics.
+
+    Database and camera operations go through run(), which executes them in a worker
+    thread and delivers the result back to the GUI thread. The visible tabs depend on
+    the permissions of the selected operator; every operation is authorized again in the
+    storage layer.
+    """
     def __init__(self, startup=False):
+        """Build the window; startup=True also begins the self-test (or the demo)."""
         super().__init__()
         self.setWindowTitle(f'Face Access Control {__version__}')
         self.resize(1150,840)
@@ -124,11 +140,13 @@ class MainWindow(W.QMainWindow):
         self.service_pin_prompt=False
         self.service_errors=[]
         self.service_error_index=0
+        # Space bar state: a short press starts a scan, a 5 s hold opens service mode.
         self._space_pressed=False
         self._space_long=False
         self._service_guard=None
         self.config=load_config()
         if 'controller_id' not in self.config:
+            # A permanent identity: zone and schedule in SQL are assigned to it.
             self.config['controller_id']=str(uuid.uuid4())
             self.config['controller_name']=socket.gethostname()
             if startup and '--demo' not in sys.argv: self.persist_config(self.config)
@@ -159,6 +177,7 @@ class MainWindow(W.QMainWindow):
         self.zones=dict(ZONES)
         self.role_list=[]
         self.operator_list=[]
+        # Events already written to the diagnostic view, so refresh() does not repeat them.
         self.seen_events=set()
         self.camera_log_busy=False
         self.start_guard=StartRequestGuard()
@@ -273,10 +292,12 @@ class MainWindow(W.QMainWindow):
 
     @C.Slot(str,str)
     def show_health_event(self, message, kind):
+        """Log a message from the storage layer."""
         self.log(label(message),kind,service_event=message if message in SERVICE_EVENTS else None)
 
     @C.Slot(str)
     def show_sql_stage(self,message):
+        """Log a step of connecting to SQL."""
         self.log(message,'technical')
 
     def sync_device_mode(self,index,source='top'):
@@ -334,6 +355,7 @@ class MainWindow(W.QMainWindow):
             self.apply_permissions()
 
     def move_diagnostics_last(self):
+        """Keep diagnostics as the fifth tab and refresh the saved tab indexes."""
         index=self.tabs.indexOf(self.diagnostics)
         target=4
         if index<0:
@@ -350,6 +372,7 @@ class MainWindow(W.QMainWindow):
         self.availability_index=self.tabs.indexOf(self.availability_view)
 
     def begin_boot(self):
+        """Start the self-test and take over the database, service and cameras."""
         self.log('BOOT: rozpoczęcie autotestu systemu (minimum 10 sekund).','info')
         def done(result):
             self.db=result['db']
@@ -376,6 +399,7 @@ class MainWindow(W.QMainWindow):
         self.run(lambda:boot_system(dict(self.config),password,self.bus.health_event.emit),done)
 
     def finish_boot_if_ready(self):
+        """Leave the startup screen after the checks, but not before 10 s."""
         if not self.booting or not self.boot_checks_done or self.busy or time.monotonic()-self.boot_started<10:
             return
         self.booting=False
@@ -386,14 +410,17 @@ class MainWindow(W.QMainWindow):
             self.display('Wymagana konfiguracja','#facc15')
 
     def persist_config(self, config):
+        """Save the configuration, except in the demo."""
         if not getattr(self,'demo_active',False): save_config(config)
 
     def configure_security_capture(self):
+        """Let extended alerts take a photo from the current cameras."""
         if self.db and self.service:
             service=self.service
             self.db.set_security_capture(lambda:evidence(service.snapshots(self.settings)))
 
     def start_demo(self):
+        """Switch to the demo working only in memory; possible before connecting to SQL."""
         if self.db is not None or self.busy or self.booting:return
         self.demo_active=True
         # No production credentials, service PIN, or identifiers enter the RAM backend.
@@ -434,6 +461,7 @@ class MainWindow(W.QMainWindow):
         self.run(work,done)
 
     def change_simulation(self):
+        """Save and apply the failure simulation switches and card capacity."""
         if self.busy or (self.service and self.service.pending): return
         self.config.update({key:field.isChecked() for key,field in self.simulation_fields.items()})
         self.config['sd_capacity_mb']=self.sd_capacity.value()
@@ -449,6 +477,7 @@ class MainWindow(W.QMainWindow):
             self.log('Zapisano ustawienia symulacji. Zostaną sprawdzone przy połączeniu lub następnym starcie.','info')
 
     def toggle_camera_failure(self, enabled):
+        """Turn the simulated failure of both cameras on or off."""
         if not self.service or len(self.service.cameras)!=2:
             return
         self.service.simulate_camera_failure=enabled
@@ -456,6 +485,7 @@ class MainWindow(W.QMainWindow):
                  else 'Wyłączono symulację awarii obu kamer.')
 
     def poll_backend(self):
+        """Check SQL and the SD card in the background every 10 s."""
         if self.booting or self.health_busy or self.busy or not isinstance(self.db,ResilientDatabase) or time.monotonic()<self.health_due:
             return
         db=self.db
@@ -487,6 +517,7 @@ class MainWindow(W.QMainWindow):
         self.run(work,done,exclusive=False)
 
     def auto_connect(self):
+        """Connect to the saved database if the configuration is complete."""
         if self.db is not None or self.busy:
             return
         if not self.config.get('server') or not self.config.get('database'):
@@ -500,16 +531,24 @@ class MainWindow(W.QMainWindow):
 
     @property
     def operator(self):
+        """Id of the selected operator, or None."""
         selection=self.accounts.currentData()
         return selection[0] if isinstance(selection,tuple) else selection
 
     @property
     def reception_panel_mode(self):
+        """True when the window works as a reception station."""
         return ('reception.control' in self.permissions and not self.administrator_mode
                 and not self.security_mode and not self.service_mode
                 and self.config.get('device_role')!='controller')
 
     def run(self,work,success=None,exclusive=True):
+        """Run work() in a worker thread and pass its result to success() in the GUI
+        thread.
+
+        An exclusive operation blocks the interface and is skipped if another one is
+        running; non-exclusive ones may overlap. Errors are handled in _done().
+        """
         if exclusive and self.busy:
             return
         if exclusive:
@@ -525,6 +564,10 @@ class MainWindow(W.QMainWindow):
 
     @C.Slot(object,object,object)
     def _done(self,context,result,error):
+        """Finish an operation from run(): call the callback or report the error.
+
+        The SQL password is removed from the error text before it is shown or logged.
+        """
         callback,exclusive=context
         if exclusive:
             self.busy=False
@@ -556,6 +599,11 @@ class MainWindow(W.QMainWindow):
         self.apply_permissions()
 
     def log(self,message,kind='info',persist=True,*,service_event=None):
+        """Add a coloured line to the diagnostic view and to the log file.
+
+        kind is 'success', 'error', 'info' or 'technical'. Service operators see only
+        lines with a service_event from SERVICE_EVENTS.
+        """
         if persist and not getattr(self,'demo_active',False): self.logger.info('%s %s',kind.upper(),message)
         colors={'success':'#4ade80','error':'#f87171','info':'#facc15','technical':'#60a5fa'}
         terminals=[self.terminal]
@@ -584,6 +632,7 @@ class MainWindow(W.QMainWindow):
                 scroll.setValue(scroll.maximum())
 
     def build_controller(self):
+        """Build tab 1: the simulated wall controller with its keypad."""
         panel=W.QWidget()
         columns=W.QHBoxLayout(panel)
         controller=W.QWidget()
@@ -649,6 +698,10 @@ class MainWindow(W.QMainWindow):
         self.tabs.addTab(panel,'1 · Kontroler')
 
     def build_management(self):
+        """Build tab 2: people, history, operators, roles and zones.
+
+        self.actions maps each button to the permission that enables it.
+        """
         self.management=W.QWidget()
         layout=W.QVBoxLayout(self.management)
         self.actions={}
@@ -701,6 +754,7 @@ class MainWindow(W.QMainWindow):
         self.tabs.addTab(self.management,'2 · Zarządzanie')
 
     def build_diagnostics(self):
+        """Build the configuration tab and the diagnostics tab."""
         self.configuration=W.QWidget()
         layout=W.QVBoxLayout(self.configuration)
         scroll=W.QScrollArea()
@@ -905,28 +959,34 @@ class MainWindow(W.QMainWindow):
         self.tabs.addTab(self.diagnostics,'4 · Diagnostyka')
 
     def open_event_history(self):
+        """Open the event history window."""
         if not self.db or not self.permissions&{'diagnostics.view','service.mode'}:
             return
         EventHistoryDialog(self.db,self.operator,self).exec()
 
     @property
     def administrator_mode(self):
+        """True when the operator has the Administrator role."""
         account=next((o for o in self.operator_list if o['id']==self.operator),None)
         return bool(account and account.get('role_name')=='Administrator')
 
     @property
     def service_mode(self):
+        """True for a service operator without full diagnostics."""
         return 'service.mode' in self.permissions and 'diagnostics.view' not in self.permissions
 
     @property
     def security_mode(self):
+        """True for a security operator without configuration rights."""
         return 'security.alerts' in self.permissions and 'settings.manage' not in self.permissions
 
     def scroll_diagnostics_down(self):
+        """Scroll the visible log to the end."""
         terminal=self.service_terminal if self.service_mode else self.terminal
         terminal.verticalScrollBar().setValue(terminal.verticalScrollBar().maximum())
 
     def update_role_preview(self,*_):
+        """Start or stop the camera preview of service mode."""
         preview=(self.service_mode or self.service_console_active) and self.tabs.currentIndex()==0
         self.service_preview.setVisible(preview)
         if preview:
@@ -936,17 +996,20 @@ class MainWindow(W.QMainWindow):
             self.service_preview.render(())
 
     def update_service_preview(self):
+        """Draw current frames in the service preview."""
         if (self.service_mode or self.service_console_active) and self.tabs.currentIndex()==0:
             snapshots=self.service.snapshots(self.settings,copy_frame=False) if self.service else ()
             self.service_preview.render(snapshots)
 
     def acknowledge_alert(self,event_id):
+        """Acknowledge a security alert; requires SQL."""
         if 'security.alerts' in self.permissions and self.db and self.db.online:
             db,operator=self.db,self.operator
             self.run(lambda:db.acknowledge_security_alert(operator,event_id),lambda _:self.refresh())
 
     @staticmethod
     def table():
+        """Create a read-only table with single row selection."""
         widget=W.QTableWidget()
         widget.setSelectionBehavior(W.QAbstractItemView.SelectRows)
         widget.setSelectionMode(W.QAbstractItemView.SingleSelection)
@@ -956,6 +1019,7 @@ class MainWindow(W.QMainWindow):
 
     @staticmethod
     def fill_table(widget,records):
+        """Show records in a table; columns come from the first record."""
         widget.clear()
         columns=list(records[0]) if records else []
         widget.setColumnCount(len(columns))
@@ -967,6 +1031,11 @@ class MainWindow(W.QMainWindow):
         widget.resizeColumnsToContents()
 
     def apply_permissions(self):
+        """Match visible tabs and enabled controls to permissions and current state.
+
+        The single place deciding what the operator can use. Called after every
+        operation and change of operator.
+        """
         bootstrap=self.db is None
         pending=bool(self.service and self.service.pending)
         self.accounts.setEnabled(not self.busy and not pending and not self.service_pin_prompt and not self.service_console_active)
@@ -1071,6 +1140,7 @@ class MainWindow(W.QMainWindow):
             C.QTimer.singleShot(0,self.focus_pending_pin)
 
     def on_controller_tab_changed(self,index):
+        """Leave the service console with the controller tab; refresh the schedule tab."""
         if index!=0 and hasattr(self,'space_timer'):
             self.space_timer.stop();self._space_pressed=False;self._space_long=False
             if self.service_pin_prompt or self.service_console_active:self.exit_service_console()
@@ -1093,6 +1163,10 @@ class MainWindow(W.QMainWindow):
             self.pin_input.insert(key)
 
     def eventFilter(self,obj,event):
+        """Handle controller keys: a short space scans, a 5 s hold opens service mode.
+
+        In the service console the digits 2, 4, 6, 8, 0 and Enter are handled as well.
+        """
         if not hasattr(self,'space_timer') or self.tabs.currentIndex()!=0 or W.QApplication.activeModalWidget() or not isinstance(obj,W.QWidget) or not (obj is self or self.isAncestorOf(obj)):
             return super().eventFilter(obj,event)
         kind=event.type()
@@ -1114,6 +1188,7 @@ class MainWindow(W.QMainWindow):
         return True
 
     def save_service_options(self):
+        """Save the service console, service PIN, doorbell and alert options."""
         if not self.db or 'settings.manage' not in self.permissions or self.busy:return
         cfg=dict(self.config,service_console_enabled=self.service_enabled.isChecked(),doorbell_visible=self.bell_visible.isChecked(),extended_security_alerts=self.extended_alerts.isChecked())
         pin=self.service_pin_field.text();self.service_pin_field.clear()
@@ -1133,6 +1208,7 @@ class MainWindow(W.QMainWindow):
         self.run(work,done)
 
     def service_health(self):
+        """Return (status text, colour, list of faults) for the service console."""
         errors=[]
         online=bool(self.db and self.db.online)
         if not online:errors.append('SQL offline' if not self.demo_active else 'DEMO — symulacja offline')
@@ -1153,6 +1229,7 @@ class MainWindow(W.QMainWindow):
         return ('OFFLINE','#f87171',errors) if not online else ('ONLINE — USTERKI','#facc15',errors) if errors else ('ONLINE — SPRAWNY','#4ade80',errors)
 
     def long_space(self):
+        """Space held for 5 s: ask for the service PIN, or raise an alert if disabled."""
         self._space_long=True
         if not self._space_pressed or self.booting or not self.isActiveWindow() or W.QApplication.activeModalWidget() or self.service_console_active or self.service_pin_prompt:return
         if not self.config.get('service_console_enabled') or not self.config.get('service_pin_verifier'):
@@ -1164,6 +1241,7 @@ class MainWindow(W.QMainWindow):
         self.display(status+'\nPIN serwisowy',color);self.pin_input.clear();self.pin_panel.show();self.apply_permissions();self.pin_input.setFocus()
 
     def service_audit(self,kind,recipients=()):
+        """Record a service mode event, optionally notifying the given recipients."""
         db=self.db
         # Without a configured backend, there is no SQL/SD destination; keep a clear local diagnostic.
         if not db:
@@ -1176,6 +1254,7 @@ class MainWindow(W.QMainWindow):
         self.run(work,done,exclusive=False)
 
     def submit_service_pin(self):
+        """Verify the service PIN and open the service console."""
         if not self.service_pin_prompt or self.busy:return
         pin=self.pin_input.text();self.pin_input.clear()
         if self._service_guard is None:
@@ -1207,6 +1286,7 @@ class MainWindow(W.QMainWindow):
         self.run(work,done)
 
     def navigate_service(self,step):
+        """Handle a console key: -1/1 previous/next fault, -2 disable, 2 repair, 0 exit."""
         if not self.service_console_active:return
         if step==0:self.exit_service_console();return
         if step==-2:
@@ -1223,6 +1303,7 @@ class MainWindow(W.QMainWindow):
         self.apply_permissions()
 
     def enter_service_diagnostics(self):
+        """Go from the console instructions to the first fault."""
         if not self.service_console_active or not self.service_instruction:return
         self.service_instruction=False
         self.pin_input.clear()
@@ -1277,6 +1358,7 @@ class MainWindow(W.QMainWindow):
         self.apply_permissions()
 
     def exit_service_console(self):
+        """Close the service console or its PIN prompt and record it."""
         active=self.service_console_active
         cancelled=self.service_pin_prompt and not active
         self.service_console_active=False;self.service_instruction=False;self.service_pin_prompt=False;self.pin_input.clear();self.pin_input.setReadOnly(False);self.pin_panel.hide();self.service_navigation.hide()
@@ -1285,12 +1367,14 @@ class MainWindow(W.QMainWindow):
         self.reset_controller();self.apply_permissions()
 
     def focus_pending_pin(self):
+        """Move the keyboard focus to the PIN field if a PIN is awaited."""
         if (not self.busy and self.service and self.service.pending and
                 self.tabs.currentIndex()==0 and self.pin_panel.isVisible() and
                 self.pin_input.isEnabled() and W.QApplication.activeModalWidget() is None):
             self.pin_input.setFocus(C.Qt.OtherFocusReason)
 
     def choose_doorbell_sound(self):
+        """Choose a doorbell file from the 'sounds' folder."""
         from .sounds import sound_directory,sound_reference
         path,_=W.QFileDialog.getOpenFileName(self,'Dźwięk dzwonka — folder sounds',str(sound_directory()),'Dźwięk WAV (*.wav)')
         if path:
@@ -1298,6 +1382,7 @@ class MainWindow(W.QMainWindow):
             except ValueError as exc:warning(self,'Dźwięk dzwonka',str(exc))
 
     def save_doorbell_sound(self):
+        """Save the doorbell sound; the file may be added later."""
         from .sounds import validate_sound,sound_reference,sound_path
         try:
             value=self.doorbell_path.text().strip()
@@ -1315,6 +1400,7 @@ class MainWindow(W.QMainWindow):
             warning(self,'Dźwięk dzwonka',str(exc))
 
     def test_doorbell_sound(self):
+        """Play the sound given in the form."""
         from .sounds import play_sound
         try:
             play_sound(self.doorbell_path.text().strip())
@@ -1322,6 +1408,7 @@ class MainWindow(W.QMainWindow):
             warning(self,'Dźwięk dzwonka',str(exc))
 
     def start_reception_lan(self):
+        """Save the intercom settings and start connecting."""
         if self.demo_active:
             # DEMO is intentionally local/RAM-only, but the station selector
             # still has to change the demonstrator view.
@@ -1349,6 +1436,7 @@ class MainWindow(W.QMainWindow):
             warning(self,'Interkom LAN',str(exc))
 
     def stop_reception_lan(self):
+        """Disconnect the intercom and switch the device mode off."""
         self.reception_lan.stop()
         self.intercom_target=None
         self.lan_status.setText('Rozłączono')
@@ -1362,6 +1450,11 @@ class MainWindow(W.QMainWindow):
         self.update_reception()
 
     def update_reception(self):
+        """Refresh connections and the reception tab; called every 100 ms.
+
+        Calls are served in the order they came in. After a conversation ends the next
+        waiting call becomes active and is answered automatically.
+        """
         self.reception_lan.pump()
         message = self.reception_lan.controller_status()
         if self.controller_call_status.text()!=message:
@@ -1417,6 +1510,10 @@ class MainWindow(W.QMainWindow):
             self.reception_view.preview.render(())
 
     def poll_reception_peer(self):
+        """Keep the intercom connected and look for other stations in SQL every 5 s.
+
+        An address typed by the user takes precedence over discovery.
+        """
         if self.demo_active:
             return
         mode=self.config.get('device_role')
@@ -1476,6 +1573,7 @@ class MainWindow(W.QMainWindow):
         self.run(work,done,exclusive=False)
 
     def sync_reception_peers(self, endpoints, token):
+        """Connect to newly found controllers and drop those that disappeared."""
         desired={(host,port,token) for host,port in endpoints}
         for key in self.reception_peers.keys()-desired:
             peer=self.reception_peers.pop(key)
@@ -1487,12 +1585,14 @@ class MainWindow(W.QMainWindow):
             peer.start('reception',*key)
 
     def reception_waiting_action(self,action):
+        """Open the door or call security for the waiting entrance."""
         waiting=self.waiting_reception_link
         if (waiting and action in ('open','security') and not self.busy and self.reception_panel_mode
                 and not (self.service and (self.service.pending or self.service.active_attempt))):
             waiting.action(action)
 
     def reception_action(self,action):
+        """Perform an action for the active call, over LAN or locally."""
         if self.administrator_mode:return
         active=self.active_reception_link or self.reception_lan
         if action=='intercom' and not (active.link and active.link.connected):
@@ -1520,6 +1620,7 @@ class MainWindow(W.QMainWindow):
         self.run(lambda:db.reception_action(op,call_id,action),done)
 
     def ring_doorbell(self):
+        """Ring: notify reception and play the sound on both stations."""
         if self.doorbell_button.isHidden() or self.service_console_active or self.service_pin_prompt:return
         path=self.config.get('doorbell_sound_path','')
         session=self.reception_lan.peer_bell_session
@@ -1544,11 +1645,17 @@ class MainWindow(W.QMainWindow):
             self.log('Nie udało się odtworzyć dzwonka: '+str(exc),'error')
 
     def config_values(self):
+        """Return the configuration with connection data from the form."""
         return dict(self.config,server=self.server.text().strip(),database=self.database.text().strip(),
                     username=self.username.text().strip(),integrated=self.integrated.isChecked(),
                     trust_certificate=self.trust.isChecked())
 
     def connect_db(self,initialize=False):
+        """Connect to SQL, first creating or upgrading the database if initialize is
+        set.
+
+        The current connection is replaced only after the new one works.
+        """
         if self.demo_active:return  # Never migrate RAM data into a real database.
         if self.busy or self.health_busy or self.camera_log_busy or self.power_log_busy:
             self.log('Połączenie SQL: poczekaj na zakończenie trwającej operacji.','info')
@@ -1604,9 +1711,14 @@ class MainWindow(W.QMainWindow):
         self.run(work,done)
 
     def initialize_db(self):
+        """Create or upgrade the database, then connect."""
         self.connect_db(True)
 
     def refresh(self, *, role_changed=False):
+        """Reload everything the operator may see and update all views.
+
+        Only data covered by the operator's permissions is queried.
+        """
         if not self.db or self.busy:
             return
         db=self.db
@@ -1680,6 +1792,7 @@ class MainWindow(W.QMainWindow):
         self.run(work,done)
 
     def switch_operator(self):
+        """Change the operator: clear data of the previous one, then load the new view."""
         selection=self.accounts.currentData()
         account=next((item for item in self.operator_list if item['id']==self.operator),None)
         mode=(selection[1] if isinstance(selection,tuple) else
@@ -1710,6 +1823,7 @@ class MainWindow(W.QMainWindow):
         self.refresh(role_changed=True)
 
     def selected_person(self):
+        """Return the person selected in the table, or ask for a selection."""
         row=self.people_table.currentRow()
         if row<0 or row>=len(self.people):
             W.QMessageBox.information(self,'Osoba','Najpierw zaznacz osobę.')
@@ -1717,13 +1831,16 @@ class MainWindow(W.QMainWindow):
         return self.people[row]
 
     def mutated(self,message):
+        """Log a successful change and reload the data."""
         self.log(message,'success')
         self.refresh()
 
     def add_person(self):
+        """Open enrollment of a new person."""
         self.open_enrollment()
 
     def open_enrollment(self,person=None):
+        """Open the enrollment dialog, loading the models first if necessary."""
         if not self.service or not self.service.cameras:
             W.QMessageBox.information(self,'Rejestracja twarzy','Najpierw uruchom kamerę w zakładce Konfiguracja.')
             return
@@ -1742,6 +1859,7 @@ class MainWindow(W.QMainWindow):
             show_dialog()
 
     def edit_user_zones(self):
+        """Edit the zones of the selected person."""
         person=self.selected_person()
         if not person:return
         selected={int(z) for z in (person.get('zone_ids') or '').split(',') if z}
@@ -1755,12 +1873,14 @@ class MainWindow(W.QMainWindow):
             self.run(lambda:db.save_user_zones(op,person['id'],zones),lambda _:self.mutated('Zapisano strefy użytkownika.'))
 
     def create_zone(self):
+        """Add a custom zone."""
         values=form_dialog(self,'Dodaj strefę niestandardową',[('name','Nazwa strefy',W.QLineEdit())])
         if values:
             db,op=self.db,self.operator
             self.run(lambda:db.create_zone(op,values['name']),lambda _:self.mutated('Utworzono strefę. Możesz przypisać do niej osoby i manipulatory.'))
 
     def assign_controller_zone(self):
+        """Choose a controller and assign it to a zone."""
         db,op=self.db,self.operator
         def show(records):
             if not records:
@@ -1778,11 +1898,13 @@ class MainWindow(W.QMainWindow):
         self.run(lambda:db.controllers(op),show)
 
     def edit_person(self):
+        """Edit the selected person."""
         person=self.selected_person()
         if person:
             self.person_dialog(person)
 
     def person_dialog(self,person):
+        """Edit a person's name and status."""
         fields=[('first','Imię',W.QLineEdit(person['first_name'] if person else '')),
                 ('last','Nazwisko',W.QLineEdit(person['last_name'] if person else '')),
                 ('status','Status',choices([('Aktywna','active'),('Zablokowana','blocked')],person['status'] if person else 'active'))]
@@ -1792,12 +1914,14 @@ class MainWindow(W.QMainWindow):
             self.run(lambda:db.save_person(op,values['first'],values['last'],values['status'],person['id'] if person else None,values.get('pin')),lambda _:self.mutated('Zapisano osobę.'))
 
     def delete_person(self):
+        """Delete the selected person after confirmation."""
         person=self.selected_person()
         if person and W.QMessageBox.question(self,'Usuń osobę','Usunąć PIN i wzorzec twarzy oraz zanonimizować osobę, zachowując historię wejść?')==W.QMessageBox.Yes:
             db,op=self.db,self.operator
             self.run(lambda:db.delete_person(op,person['id']),lambda _:self.mutated('Usunięto osobę; historia została zachowana.'))
 
     def pin_dialog(self,test=False):
+        """Ask for a PIN and change it, or only check it when test is set."""
         person=self.selected_person()
         if not person:
             return
@@ -1813,20 +1937,25 @@ class MainWindow(W.QMainWindow):
             self.run(work,done)
 
     def change_pin(self):
+        """Change the PIN of the selected person."""
         self.pin_dialog()
 
     def test_pin(self):
+        """Check the PIN of the selected person."""
         self.pin_dialog(True)
 
     def enroll(self):
+        """Enroll the face of the selected person again."""
         person=self.selected_person()
         if person:
             self.open_enrollment(person)
 
     def add_role(self):
+        """Add a custom role."""
         self.role_dialog()
 
     def edit_role(self):
+        """Edit the selected custom role."""
         row=self.roles_table.currentRow()
         if row<0 or row>=len(self.role_list):
             W.QMessageBox.information(self,'Rola','Zaznacz rolę na liście.')
@@ -1838,6 +1967,7 @@ class MainWindow(W.QMainWindow):
         self.role_dialog(role,self.role_codes[role['id']])
 
     def delete_role(self):
+        """Delete the selected custom role after confirmation."""
         row=self.roles_table.currentRow()
         if row<0 or row>=len(self.role_list):
             W.QMessageBox.information(self,'Rola','Zaznacz rolę na liście.')
@@ -1852,6 +1982,7 @@ class MainWindow(W.QMainWindow):
             self.run(lambda:db.delete_role(op,role['id']),lambda _:self.mutated('Usunięto rolę.'))
 
     def role_dialog(self,role=None,codes=()):
+        """Edit a role's name and permissions; role=None creates a new one."""
         fields=[('name','Nazwa roli',W.QLineEdit(role['name'] if role else ''))]
         for code,label in PERMISSIONS.items():
             checkbox=W.QCheckBox(PERMISSION_LABELS[code])
@@ -1866,9 +1997,11 @@ class MainWindow(W.QMainWindow):
             self.run(lambda:db.save_role(op,values['name'],selected,role['id'] if role else None),lambda _:self.mutated('Rola zapisana; można przypisać ją operatorowi.'))
 
     def add_operator(self):
+        """Add an operator account."""
         self.operator_dialog()
 
     def edit_operator(self):
+        """Edit the selected operator account."""
         row=self.operators_table.currentRow()
         if row<0 or row>=len(self.operator_list):
             W.QMessageBox.information(self,'Operator','Zaznacz operatora na liście.')
@@ -1876,6 +2009,7 @@ class MainWindow(W.QMainWindow):
         self.operator_dialog(self.operator_list[row])
 
     def operator_dialog(self,operator=None):
+        """Edit an operator, previewing the permissions of the chosen role."""
         current=next((r['id'] for r in self.role_list if r['name']==(operator['role_name'] if operator else 'Viewer')),None)
         role=choices([(label(r['name']) if r.get('is_builtin') else r['name'],r['id']) for r in self.role_list],current)
         rights=W.QLabel()
@@ -1896,6 +2030,7 @@ class MainWindow(W.QMainWindow):
             self.run(lambda:db.save_operator(op,**values,target=operator['id'] if operator else None),lambda _:self.mutated('Zapisano operatora.'))
 
     def restore_saved_cameras(self):
+        """Start the cameras used last time, if all of them are connected."""
         if not self.service or self.busy or self.service.cameras:
             return
         if 'settings.manage' not in self.permissions:
@@ -1926,6 +2061,7 @@ class MainWindow(W.QMainWindow):
         self.run(detect_devices,done)
 
     def detect(self):
+        """Detect cameras and select the saved ones."""
         def done(devices):
             self.devices=devices
             for combo in (self.camera_a,self.camera_b):
@@ -1943,14 +2079,20 @@ class MainWindow(W.QMainWindow):
         self.run(detect_devices,done)
 
     def camera_profile(self, identifier):
+        """Return the saved capture settings of a camera."""
         return camera_profile(self.config, identifier)
 
     def update_camera_profile_labels(self, *_):
+        """Show the saved mode under each camera selector."""
         for combo,field in self.camera_profile_labels:
             field.setText('Wybrany tryb: '+mode_text(self.camera_profile(combo.currentData()).get('mode'))
                           if combo.currentData() else '')
 
     def camera_options(self, combo):
+        """Choose the mode and autofocus of a camera from its reported capabilities.
+
+        The choice takes effect when the cameras are started again.
+        """
         device=next((d for d in self.devices if d['identifier']==combo.currentData()),None)
         if device is None:
             W.QMessageBox.information(self,'Kamery','Najpierw wykryj i wybierz kamerę.')
@@ -2009,6 +2151,7 @@ class MainWindow(W.QMainWindow):
         self.run(lambda:probe_capabilities(device),show)
 
     def start_cameras(self):
+        """Register and start the selected cameras, and remember them."""
         single=self.single_camera.isChecked()
         ids=[self.camera_a.currentData()] if single else [self.camera_a.currentData(),self.camera_b.currentData()]
         if None in ids or len(set(ids))!=len(ids):
@@ -2029,6 +2172,7 @@ class MainWindow(W.QMainWindow):
         self.run(lambda:db.register_cameras(op,devices),done)
 
     def load_models(self):
+        """Load the recognition and liveness models."""
         if not self.service:
             W.QMessageBox.information(self,'Modele','Najpierw połącz się z zainicjalizowaną bazą.')
             return
@@ -2038,6 +2182,7 @@ class MainWindow(W.QMainWindow):
         self.run(self.service.load_models,lambda identifier:self.log('Wczytano modele: '+identifier,'success'))
 
     def import_calibration(self):
+        """Put a threshold from a calibration report into the form, without saving it."""
         path,_=W.QFileDialog.getOpenFileName(self,'Wczytaj raport kalibracji','','Raport JSON (*.json)')
         if not path:
             return
@@ -2072,11 +2217,13 @@ class MainWindow(W.QMainWindow):
             'Wartość wpisano do formularza. Aby ją zastosować, wybierz „Zapisz ustawienia”.')
 
     def save_settings(self):
+        """Save the thresholds and times from the form."""
         settings={key:field.value() for key,field in self.setting_fields.items()}
         db,op=self.db,self.operator
         self.run(lambda:db.save_settings(op,settings),lambda _:self.mutated('Zapisano nową wersję ustawień.'))
 
     def restore_default_settings(self):
+        """Restore default settings after confirmation."""
         dialog=W.QMessageBox(self)
         dialog.setIcon(W.QMessageBox.Warning)
         style_warning(dialog)
@@ -2099,15 +2246,18 @@ class MainWindow(W.QMainWindow):
                  lambda _:self.mutated('Przywrócono i zapisano domyślne progi, czasy oraz pozostałe ustawienia działania.'))
 
     def apply_retention(self):
+        """Delete history older than the retention period after confirmation."""
         years=self.settings['access_history_retention_years']
         if W.QMessageBox.question(self,'Retencja historii',f'Trwale usunąć zakończone próby i zdarzenia starsze niż {years} lat?')==W.QMessageBox.Yes:
             db,op=self.db,self.operator
             self.run(lambda:db.apply_retention(op),lambda count:self.mutated(f'Zastosowano retencję; usunięte zakończone próby: {count}.'))
 
     def display(self,message,color='#f8fafc'):
+        """Show a message on the controller ring."""
         self.screen.set_status(message,color)
 
     def reset_controller(self):
+        """Return the controller to its idle message, unless something is in progress."""
         if getattr(self,'service_pin_prompt',False) or getattr(self,'service_console_active',False):return
         if not self.busy and not (self.service and self.service.pending):
             if self.service_mode:
@@ -2116,6 +2266,7 @@ class MainWindow(W.QMainWindow):
                 self.display('Naciśnij, aby rozpocząć\nlub użyj spacji','#94a3b8')
 
     def scan(self):
+        """Start an entry attempt, or a device test for a service operator."""
         if self.service_console_active or self.service_pin_prompt:return
         if self.booting or not self.service or not self.db or W.QApplication.activeModalWidget():
             return
@@ -2140,6 +2291,7 @@ class MainWindow(W.QMainWindow):
         self.cancel_button.setEnabled(True)
 
     def show_service_result(self, failures):
+        """Show and log the result of a service test."""
         if not failures:
             self.display('Test zakończony\npoprawnie','#4ade80')
             self.log(label('service_scan_passed'),'success',service_event='service_scan_passed')
@@ -2155,6 +2307,7 @@ class MainWindow(W.QMainWindow):
 
     @C.Slot(object)
     def show_scan_event(self,event):
+        """Show an event sent by the service during a scan."""
         kind,details,recipients=event
         if kind=='smile_challenge':
             self.display('Uśmiechnij się :)','#facc15')
@@ -2166,6 +2319,7 @@ class MainWindow(W.QMainWindow):
         self.log(message,'error' if recipients else 'info',service_event=kind)
 
     def show_result(self,result):
+        """Show the outcome of an attempt and open the keypad when a PIN is needed."""
         outcome,reason=result['outcome'],result['reason']
         self.pin_input.clear()
         self.pin_panel.setVisible(outcome=='pending')
@@ -2187,6 +2341,7 @@ class MainWindow(W.QMainWindow):
         self.refresh()
 
     def submit_pin(self):
+        """Submit the entered PIN: the service PIN or the one of an entry attempt."""
         if self.service_pin_prompt:
             self.submit_service_pin();return
         if self.busy or not self.service or not self.service.pending:
@@ -2196,6 +2351,7 @@ class MainWindow(W.QMainWindow):
         self.run(lambda:self.service.submit_pin(pin),self.show_result)
 
     def cancel_attempt(self):
+        """Cancel the scan, the PIN entry or the service console."""
         if self.service_pin_prompt or self.service_console_active:
             self.exit_service_console();return
         if not self.service:
@@ -2206,6 +2362,10 @@ class MainWindow(W.QMainWindow):
             self.run(self.service.cancel_pending,lambda _:self.show_result(dict(outcome='retry',reason='cancelled')))
 
     def poll_power(self):
+        """Update the battery status and save power events.
+
+        Events wait in a queue until saved; after a failure they are retried every 30 s.
+        """
         on_ac,percent=read_power_status()
         battery='—' if percent is None else f'{percent}%'
         source='sieć' if on_ac is True else 'bateria' if on_ac is False else 'nieznane'
@@ -2241,6 +2401,7 @@ class MainWindow(W.QMainWindow):
         self.run(record,recorded,exclusive=False)
 
     def tick(self):
+        """Once a second: background checks, camera status and the PIN time limit."""
         self.finish_boot_if_ready()
         self.poll_backend()
         self.poll_reception_peer()
@@ -2277,6 +2438,7 @@ class MainWindow(W.QMainWindow):
             self.run(lambda:self.service.cancel_pending('pin_timeout'),lambda _:self.show_result(dict(outcome='denied',reason='pin_timeout')))
 
     def closeEvent(self,event):
+        """Close the window only after running operations and attempts have ended."""
         if self.busy:
             if self.service:
                 self.service.cancel.set()
@@ -2297,6 +2459,7 @@ class MainWindow(W.QMainWindow):
 
 
 def main():
+    """Start the application; only one instance may run at a time."""
     app=W.QApplication(sys.argv)
     app.setApplicationName('Face Access Control')
     app.setStyle('Fusion')
@@ -2312,6 +2475,7 @@ def main():
         return 1
     window=MainWindow(startup='--smoke-test' not in sys.argv)
     window.show()
+    # Used by build scripts: open the window briefly to prove the package starts.
     if '--smoke-test' in sys.argv:
         C.QTimer.singleShot(750,app.quit)
     return app.exec()

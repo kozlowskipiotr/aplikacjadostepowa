@@ -20,6 +20,7 @@ from .service_access import expanded_alert
 
 
 def utcnow():
+    """Current UTC time in ISO 8601 format."""
     return datetime.now(timezone.utc).isoformat()
 
 
@@ -28,6 +29,7 @@ class EntryStorageUnavailable(CardError):
 
 
 def synchronized_record_line(record):
+    """Describe a synchronized record in one line for the diagnostic log."""
     if record['type']=='attempt':
         stamp=record['finished_at'] or record['started_at']
         fields=['Próba wejścia',label(record['decision']),label(record['method'])]
@@ -46,7 +48,19 @@ def synchronized_record_line(record):
 
 
 class ResilientDatabase:
+    """Storage used by the application: SQL first, the encrypted SD card as backup.
+
+    While SQL works, a copy of users is kept on the card. When it fails, that copy is
+    used for decisions and entries are journaled on the card, then sent to SQL after
+    reconnection. Management operations require SQL. If neither SQL nor the card works,
+    entry is refused.
+    """
     def __init__(self, sql, config, notify=None, card=None):
+        """Prepare the local card and PIN guard; the first refresh connects to SQL.
+
+        notify(message, kind) receives messages for the diagnostic log. The card folder
+        depends on the server and database, so data of different databases never mixes.
+        """
         self.sql=sql
         self.config=dict(config)
         identity=hashlib.sha256((config.get('server','').casefold()+'|'+config.get('database','').casefold()).encode()).hexdigest()
@@ -61,6 +75,7 @@ class ResilientDatabase:
         self.online=False
         self.last_health_error=''
         self.cache=None
+        # Attempts of this session by UUID; a pending one cannot be resumed after a restart.
         self.attempts={}
         self.reception_call=None
         self.alerts=[]
@@ -74,6 +89,7 @@ class ResilientDatabase:
         self.set_flags(config,initial=True)
 
     def set_flags(self, config, initial=False):
+        """Apply configuration changes, including failure simulations."""
         with self.lock:
             self.config.update(config)
             if hasattr(self.sql,'config'):
@@ -93,6 +109,7 @@ class ResilientDatabase:
             self.last_probe=0.0
 
     def _state(self, key, active):
+        """Remember a fault state; notify and queue an event only when it changes."""
         previous=self.states.get(key,False)
         self.states[key]=active
         if previous==active:
@@ -103,11 +120,13 @@ class ResilientDatabase:
             created_at=utcnow(),severity='warning' if active else 'info',details={'simulation':key=='controller_simulated_offline' or self.simulate_db or self.card.failed or self.card.full},recipients=['client','service']))
 
     def _down(self):
+        """Switch to offline work."""
         self.online=False
         self._state('database_offline',True)
 
     @staticmethod
     def _connection_error(exc):
+        """Tell a lost SQL connection from an error that must be reported."""
         if isinstance(exc,(pyodbc.Error,ConnectionError,TimeoutError)):
             return True
         # Database.connect wraps native ODBC errors with a safe, user-facing
@@ -118,6 +137,11 @@ class ResilientDatabase:
                                                    'SQL nie odpowiada' in str(exc))
 
     def refresh_source(self, force=False):
+        """Try SQL and refresh the local copy of users, falling back to the card.
+
+        Without force SQL is asked at most every 5 s. Raises EntryStorageUnavailable
+        when neither source is available.
+        """
         with self.lock:
             if not force and time.monotonic()-self.last_probe<5:
                 if not self.online: self._require_cache()
@@ -151,6 +175,7 @@ class ResilientDatabase:
             self.maintenance(sync=self.online)
 
     def _require_cache(self):
+        """Load users from the card, or raise EntryStorageUnavailable."""
         # Do not keep granting from RAM after an SD failure.
         try:
             self.cache=self.card.load_users()
@@ -167,6 +192,7 @@ class ResilientDatabase:
         return self.cache
 
     def _controller_zone(self, snapshot):
+        """Return this controller's zone from a snapshot; None if missing or unknown."""
         # SQL Server may serialize UUIDs in uppercase; UUID equality is case-insensitive.
         try:
             identity=uuid.UUID(str(self.config['controller_id']))
@@ -179,11 +205,19 @@ class ResilientDatabase:
         return matches[0] if len(matches)==1 and matches[0] in known else None
 
     def _import_logged_record(self, record):
+        """Import a record already shown on screen, so the event list will not repeat
+        it.
+        """
         event_ids=[]
         self.sql.import_edge_record(record,event_ids=event_ids)
         self.logged_event_ids.update(event_ids)
 
     def maintenance(self, sync=True):
+        """Send pending records to SQL, clean the card and save queued state events.
+
+        A record is acknowledged on the card only after SQL has committed it. After an
+        interruption the remaining ones are sent next time.
+        """
         with self.lock:
             if self.online and sync:
                 pending=[]
@@ -248,6 +282,7 @@ class ResilientDatabase:
                 self.alerts.remove(record)
 
     def health(self):
+        """Refresh the source, send a heartbeat and return True when SQL is online."""
         with self.lock:
             self.last_health_error=''
             try:
@@ -265,28 +300,34 @@ class ResilientDatabase:
             return self.online
 
     def reception_controller_ip(self):
+        """Return the reception controller's address, or None when offline."""
         with self.lock:
             if not self.online:
                 return None
             return self.sql.reception_controller_ip()
 
     def _snapshot(self):
+        """Return the current users copy, loading it if necessary."""
         if self.cache is None: self.refresh_source(force=True)
         if not self.online: self._require_cache()
         return self.cache
 
     def settings(self):
+        """Return (revision id, settings) from SQL or the local copy."""
         with self.lock:
             self.refresh_source()
             data=self._snapshot()
             return data['revision'],effective_settings(data['settings'])
 
     def templates(self, model):
+        """Return face templates of the given model from the local copy."""
         with self.lock:
             return [dict(t,embedding=base64.b64decode(t['embedding'])) for t in self._snapshot()['templates'] if t['model_identifier']==model]
 
+    # Active operators from the local copy.
     def operators(self): return copy.deepcopy(self._snapshot()['operators'])
     def permissions(self, operator):
+        """Return the operator's permission codes from the local copy."""
         snapshot=self._snapshot()
         codes={row['code'] for row in snapshot['permissions'] if row['operator_id']==operator}
         if not self.online:
@@ -298,13 +339,17 @@ class ResilientDatabase:
                                and row['is_builtin'] for row in snapshot['roles']):
                 return codes-{'users.view','history.view'}
         return codes
+    # All roles from the local copy.
     def roles(self): return copy.deepcopy(self._snapshot()['roles'])
+    # Permission codes of a role from the local copy.
     def role_codes(self, role): return {r['code'] for r in self._snapshot()['role_codes'] if r['role_id']==role}
 
     def _authorize(self, operator, code):
+        """Raise PermissionError unless the operator has the permission."""
         if code not in self.permissions(operator): raise PermissionError('Brak uprawnienia: '+code)
 
     def zones(self):
+        """Return zones, or the built-in ones for older copies without zones."""
         from .zones import ZONES
         return copy.deepcopy(self._snapshot().get('zones',[dict(id=z,name=name) for z,name in ZONES.items()]))
 
@@ -316,11 +361,13 @@ class ResilientDatabase:
         return self._admin('save_availability',operator,controllers,policy)
 
     def people(self, operator):
+        """Return people with their zones from the local copy."""
         self._authorize(operator,'users.view')
         data=self._snapshot()
         return [dict({k:u[k] for k in ('id','first_name','last_name','status')},zone_ids=','.join(str(z['zone_id']) for z in data.get('user_zones',[]) if z['user_id']==u['id'])) for u in data['users']]
 
     def history(self, operator):
+        """Return entry attempts from SQL, or those kept on the card when offline."""
         self._authorize(operator,'history.view')
         if self.online: return self._admin('history',operator)
         users={u['id']:u for u in self._snapshot()['users']}
@@ -329,6 +376,7 @@ class ResilientDatabase:
             for r in sorted(self.card.records(),key=lambda r:r.get('started_at',''),reverse=True) if r['type']=='attempt'][:500]
 
     def events(self, operator, *, live=False, **filters):
+        """Return system events; with live=True without those already logged on screen."""
         with self.lock:
             if not self.permissions(operator)&{'diagnostics.view','service.mode'}:
                 raise PermissionError('Brak uprawnienia do diagnostyki.')
@@ -340,6 +388,10 @@ class ResilientDatabase:
             return events
 
     def security_alerts(self, operator):
+        """Return security alerts from SQL, or from the card when offline.
+
+        Offline alerts have no id, so they cannot be acknowledged yet.
+        """
         with self.lock:
             self._authorize(operator,'security.alerts')
             if self.online:
@@ -357,6 +409,7 @@ class ResilientDatabase:
             return sorted(alerts,key=lambda alert:alert['created_at'],reverse=True)[:500]
 
     def register_cameras(self, operator, devices):
+        """Register cameras; offline only cameras already known to SQL are accepted."""
         self._authorize(operator,'settings.manage')
         if self.online: return self._admin('register_cameras',operator,devices)
         known={c['device_identifier']:c for c in self._snapshot()['cameras']}
@@ -365,6 +418,11 @@ class ResilientDatabase:
         return [dict(d,id=known[d['identifier']]['id']) for d in devices]
 
     def _admin(self, method, *args, **kwargs):
+        """Call a management method of the SQL layer; raises ConnectionError when
+        offline.
+
+        After a change the local copy is refreshed immediately.
+        """
         with self.lock:
             if not self.online or self.simulate_db:
                 raise ConnectionError('Operacja zarządzania wymaga połączenia z bazą SQL.')
@@ -378,22 +436,27 @@ class ResilientDatabase:
             return result
 
     def __getattr__(self, name):
+        """Forward methods not defined here to SQL through _admin()."""
         if name.startswith('_'): raise AttributeError(name)
         return lambda *args,**kwargs:self._admin(name,*args,**kwargs)
 
     @staticmethod
     def _add_event(record, kind, details=None, recipients=(), severity='info'):
+        """Append an event to an attempt, tagged with the attempt's version."""
         record.setdefault('events',[]).append(dict(version=record['version'],kind=kind,details=details or {},
             recipients=list(recipients),severity=severity,created_at=utcnow()))
 
     def security_details(self, details):
+        """Add a photo to alert details if extended alerts are enabled."""
         return expanded_alert(details, bool(self.config.get('extended_security_alerts')),self.capture_security_photo)
 
     def set_security_capture(self, callback):
+        """Set the function that takes a photo for extended alerts."""
         self.capture_security_photo=callback
         self.sql.capture_security_photo=callback
 
     def scan_if_available(self, scan):
+        """Run scan() if the schedule allows entry now, otherwise record a refusal."""
         with self.lock:
             self.refresh_source(force=True)
             snapshot=self._snapshot()
@@ -404,6 +467,13 @@ class ResilientDatabase:
         return scan()
 
     def _persist_attempt(self, record, pin=None):
+        """Save an attempt and return the final (outcome, reason).
+
+        Online, SQL re-checks the decision against current data. Offline the same checks
+        (schedule, person's status, zone) use the local copy, so the final decision may
+        be stricter than the one passed in. If the record cannot be saved anywhere,
+        EntryStorageUnavailable is raised and entry is refused.
+        """
         with self.lock:
             for event in record.get('events',[]):
                 if 'security' in event.get('recipients',()) and event['version']==record['version']:
@@ -452,6 +522,7 @@ class ResilientDatabase:
             return record['decision'],record.get('reason')
 
     def reception_state(self):
+        """Return whether this controller serves reception, and its current call."""
         # Read snapshots without waiting for a worker's SQL/SD lock on the GUI thread.
         enabled=self._controller_zone(self.cache)==1
         call=self.reception_call
@@ -460,6 +531,10 @@ class ResilientDatabase:
         return dict(enabled=enabled,call=dict(call) if call else None)
 
     def reception_peer(self, endpoint_id, mode, address, port, pairing):
+        """Announce this intercom station in SQL and return matching stations.
+
+        A controller that is not yet in the reception zone is assigned to it.
+        """
         with self.lock:
             assign=mode=='controller' and self._controller_zone(self.cache)!=1
             controller_id=self.config['controller_id'] if assign else None
@@ -469,6 +544,9 @@ class ResilientDatabase:
             return peers
 
     def ring_reception(self):
+        """Start a call valid for 120 s, or repeat the current one; False if not
+        reception.
+        """
         with self.lock:
             state=self.reception_state()
             if not state['enabled']:
@@ -479,6 +557,11 @@ class ResilientDatabase:
             return True
 
     def reception_action(self,operator,call_id,action):
+        """Perform a reception action on the current call and return the action.
+
+        action is 'intercom' (toggle), 'end', 'open' or 'security'. Opening the door
+        also requires an open schedule and no entry attempt in progress.
+        """
         with self.lock:
             self.refresh_source(force=True)
             self._authorize(operator,'reception.control')
@@ -508,6 +591,7 @@ class ResilientDatabase:
             return action
 
     def start_attempt(self, method, revision):
+        """Save a new pending attempt and return its UUID."""
         with self.lock:
             self.refresh_source(force=True)
             record=dict(id=str(uuid.uuid4()),type='attempt',version=0,method=method,revision=revision,controller_id=self.config['controller_id'],
@@ -519,6 +603,7 @@ class ResilientDatabase:
             return record['id']
 
     def finish_attempt(self, aid, decision, observations=()):
+        """Save the scan decision as a new version of the attempt."""
         with self.lock:
             record=self.attempts[aid]
             if record['decision']!='pending': raise ValueError('Attempt is no longer pending.')
@@ -541,8 +626,14 @@ class ResilientDatabase:
             return result
 
     def submit_pin(self, aid, pin, settings):
+        """Verify the PIN of a pending attempt; return (outcome, reason).
+
+        Wrong PINs are counted by the encrypted controller guard. If the guard cannot be
+        read or written, the PIN is refused.
+        """
         with self.lock:
             self.refresh_source(force=True)
+            # Work on a copy: the original stays pending if saving fails.
             record=copy.deepcopy(self.attempts[aid])
             if record['decision']!='pending' or record['method'] not in ('pin','face_pin'):
                 raise ValueError('Start a new entry attempt.')
@@ -586,6 +677,10 @@ class ResilientDatabase:
             return result
 
     def record_event(self, kind, details, recipients=(), camera=None, *, already_logged=False, severity=None):
+        """Record an event in SQL, or on the card when offline.
+
+        already_logged marks events that the caller shows on screen itself.
+        """
         if 'security' in recipients:
             details=self.security_details(details)
         record=dict(id=str(uuid.uuid4()),type='event',version=1,kind=kind,details=details,camera=camera,
@@ -604,10 +699,12 @@ class ResilientDatabase:
             self.card.write_record(record)
 
     def record_power_event(self, kind, observed_at, percent=None, simulated=False):
+        """Record a power event for the client and the service."""
         self.record_event(kind,power_event_details(kind,observed_at,percent,simulated),
                           ('client','service'),already_logged=True,severity=POWER_EVENTS[kind])
 
     def record_start_spam(self):
+        """Record an alert about repeated start requests."""
         with self.lock:
             snapshot=self._snapshot()
             self.record_event('login_start_spam',{'presses':5,'window_seconds':10,'quiet_seconds':30,
@@ -615,4 +712,5 @@ class ResilientDatabase:
                 'zone_id':self._controller_zone(snapshot)},('security',),already_logged=True)
 
     def camera_event(self, camera, kind, details, recipients=(), *, already_logged=False):
+        """Record an event concerning a camera."""
         self.record_event(kind,details,recipients,camera,already_logged=already_logged)
