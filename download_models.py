@@ -13,6 +13,11 @@ MODELS={
 
 
 def download(destination):
+    """Download missing models and their licences into the destination folder.
+
+    Files with a correct checksum are kept. A new file replaces the target only after
+    its checksum has been verified.
+    """
     destination.mkdir(parents=True,exist_ok=True)
     for relative,expected in MODELS.items():
         target=destination/Path(relative).name

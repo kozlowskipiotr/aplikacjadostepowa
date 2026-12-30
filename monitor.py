@@ -14,11 +14,17 @@ from accesscontrol.polish import display_timestamp, TIMESTAMP_FORMAT
 
 
 class MonitorBus(C.QObject):
+    """Carries check results from a worker thread to the GUI thread."""
     done=C.Signal(object,object)
 
 
 class MonitorWindow(W.QWidget):
+    """Lists controllers and reports those silent for more than 24 h.
+
+    Runs next to the database, independently of the main application.
+    """
     def __init__(self):
+        """Build the window, start the one-minute timer and connect if configured."""
         super().__init__()
         self.setWindowTitle('Monitor manipulatorów — '+__version__)
         self.resize(900,620)
@@ -53,10 +59,12 @@ class MonitorWindow(W.QWidget):
             C.QTimer.singleShot(0,self.configure)
 
     def write(self, text):
+        """Add a line to the window and to the log file."""
         self.log.append(datetime.now().strftime('%H:%M:%S')+'  '+text)
         self.logger.info(text)
 
     def configure(self):
+        """Save the connection settings and check immediately."""
         if self.busy: return
         cfg=dict(server=self.server.text().strip(),database=self.database.text().strip(),username=self.username.text().strip(),
                  integrated=self.integrated.isChecked(),trust_certificate=self.trust.isChecked())
@@ -68,6 +76,7 @@ class MonitorWindow(W.QWidget):
         self.check()
 
     def check(self):
+        """Check controllers in the background, unless a check is running."""
         if self.db is None or self.busy: return
         self.busy=True
         db=self.db
@@ -80,6 +89,7 @@ class MonitorWindow(W.QWidget):
         threading.Thread(target=work,daemon=True).start()
 
     def completed(self, rows, error):
+        """Show the results; a repeated connection error is logged only once."""
         self.busy=False
         if error:
             if self.last_error!=error:
@@ -99,6 +109,7 @@ class MonitorWindow(W.QWidget):
 
 
 def main():
+    """Start the monitor."""
     app=W.QApplication(sys.argv)
     apply_checkbox_style(app)
     window=MonitorWindow();window.show()

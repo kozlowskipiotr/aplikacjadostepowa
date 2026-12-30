@@ -1,5 +1,6 @@
 # INSTALL: py -m pip install -r requirements.txt && py download_models.py
 # BUILD: powershell -ExecutionPolicy Bypass -File build.ps1
+"""Entry point of the application and of the self-tests of packaged builds."""
 if __name__ == '__main__':
     import os
     import sys

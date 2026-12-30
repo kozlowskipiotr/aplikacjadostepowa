@@ -4,7 +4,11 @@ import numpy as np
 
 
 class EchoGuard:
+    """Mutes the microphone while the loudspeaker plays the other side's voice."""
     def __init__(self,enabled=True,tail_seconds=.2,threshold=.012,clock=time.monotonic):
+        """tail_seconds is the extra mute time after playback; threshold is the RMS
+        level counted as sound.
+        """
         self.enabled=enabled
         self.tail_seconds=tail_seconds
         self.threshold=threshold
@@ -12,9 +16,11 @@ class EchoGuard:
         self.muted_until=0.0
 
     def reset(self):
+        """Unmute the microphone immediately."""
         self.muted_until=0.0
 
     def observe_playback(self,pcm,queued_seconds=0):
+        """Extend the mute period for a block that is about to be played."""
         if not self.enabled or not pcm or len(pcm)%2:return
         samples=np.frombuffer(pcm,dtype='<i2').astype(np.float32)/32768
         samples-=samples.mean()  # Ignore DC offset and silence.
@@ -24,6 +30,7 @@ class EchoGuard:
         self.muted_until=max(self.muted_until,self.clock()+delay+duration+self.tail_seconds)
 
     def capture(self,pcm):
+        """Return microphone data, replaced by silence while muted."""
         if self.enabled and self.clock()<self.muted_until:
             return bytes(len(pcm))  # Keep timing, but never feed loudspeaker audio back.
         return pcm

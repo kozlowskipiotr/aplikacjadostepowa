@@ -9,6 +9,7 @@ if bundled_portaudio.is_file():
     system_find_library = util.find_library
 
     def find_library(name):
+        """Return the bundled PortAudio; look up other libraries as usual."""
         if name == 'portaudio':
             return str(bundled_portaudio)
         return system_find_library(name)

@@ -3,7 +3,9 @@ from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
 
 
 class StatusRing(W.QPushButton):
+    """Large round button showing the controller status in the status colour."""
     def __init__(self,parent=None):
+        """Create the ring in its idle state."""
         super().__init__('Naciśnij, aby rozpocząć\nlub użyj spacji',parent)
         self.color=G.QColor('#94a3b8')
         self.setFixedSize(300,300)
@@ -12,16 +14,19 @@ class StatusRing(W.QPushButton):
         self.compact=False
 
     def set_compact(self, compact):
+        """Use a smaller font, needed for the longer texts of the service console."""
         self.compact=bool(compact)
         self.update()
 
     def set_status(self,text,color):
+        """Change the text and colour, also for screen readers."""
         self.setText(text)
         self.color=G.QColor(color)
         self.setAccessibleName(text)
         self.update()
 
     def paintEvent(self,event):
+        """Draw the glow, ring, face, text and the keyboard focus outline."""
         p=G.QPainter(self)
         p.setRenderHint(G.QPainter.Antialiasing)
         center=C.QPointF(150,150)
@@ -42,13 +47,16 @@ class StatusRing(W.QPushButton):
 
 
 class CameraSymbols(W.QWidget):
+    """Decorative drawing of the controller's two camera lenses."""
     def __init__(self,parent=None):
+        """Set the fixed size and accessibility description."""
         super().__init__(parent)
         self.setFixedSize(100,110)
         self.setAccessibleName('Symbole dwóch kamer')
         self.setToolTip('Dwie kamery — ilustracja kontrolera, bez podglądu obrazu')
 
     def paintEvent(self,event):
+        """Draw the housing and both lenses."""
         p=G.QPainter(self);p.setRenderHint(G.QPainter.Antialiasing)
         p.setBrush(G.QColor('#101318'));p.setPen(G.QPen(G.QColor('#363b43'),2))
         p.drawRoundedRect(C.QRectF(22,4,56,102),28,28)

@@ -10,6 +10,12 @@ HASHER = PasswordHasher()
 
 @dataclass(frozen=True)
 class Decision:
+    """Result of an access rule.
+
+    outcome is 'granted', 'denied', 'pending' (PIN needed), 'retry' or 'error'; reason
+    is a stable code translated in polish.py. candidate_ids lists similar people among
+    whom the PIN decides.
+    """
     outcome: str
     reason: str
     user_id: int | None = None
@@ -19,6 +25,7 @@ class Decision:
 
 
 def validate_pin(pin):
+    """Raise ValueError unless the PIN has 4-8 digits and is not trivially simple."""
     if not re.fullmatch(r"[0-9]{4,8}", pin):
         raise ValueError("PIN must contain 4 to 8 digits.")
     # Reject repeated motifs, including an incomplete final repetition (12121).
@@ -31,6 +38,7 @@ def validate_pin(pin):
 
 
 def verify_pin(encoded, pin):
+    """Compare a PIN with its Argon2 hash; a damaged hash counts as a mismatch."""
     try:
         return HASHER.verify(encoded, pin)
     except (VerificationError, InvalidHashError):
@@ -38,6 +46,7 @@ def verify_pin(encoded, pin):
 
 
 def validate_settings(settings):
+    """Raise ValueError when settings are out of range or contradict each other."""
     pad = settings.get("antispoof_threshold", 0.8)
     if not isfinite(pad) or not 0.5 <= pad <= 0.99:
         raise ValueError("Próg antyspoofingu musi mieścić się w zakresie 0,50–0,99.")
@@ -59,6 +68,15 @@ def validate_settings(settings):
 
 
 def decide_face(observations, settings):
+    """Decide on access from the observations of all cameras.
+
+    Best score at or above face_grant_threshold: granted. From face_pin_threshold up to
+    it: PIN required. From face_camera_check_threshold up to face_pin_threshold: PIN
+    required and the camera should be checked. Below: unknown person.
+
+    Cameras that disagree about the person never grant access. Liveness has to be
+    verified by the caller.
+    """
     if any(o["result"] == "multiple_faces" for o in observations):
         return Decision("retry", "multiple_faces")
     faces = [o for o in observations if o["result"] == "face"]
@@ -72,6 +90,8 @@ def decide_face(observations, settings):
             group.update(face.get("alternative_ids", ()))
         groups.append(group)
     if any(len(group) > 1 for group in groups):
+        # Only people considered possible by every camera remain; the PIN will tell them
+        # apart.
         common = set.intersection(*groups)
         if not common:
             return Decision("retry", "inconsistent_camera_results")

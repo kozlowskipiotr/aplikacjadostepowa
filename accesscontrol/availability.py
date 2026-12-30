@@ -11,6 +11,9 @@ DEFAULT = dict(days=list(range(7)), start='00:00', end='24:00', holidays=False, 
 
 
 def minutes(value, end=False):
+    """Convert 'HH:MM' to minutes after midnight; '24:00' is allowed only for an end
+    time.
+    """
     if end and value == '24:00': return 1440
     if not isinstance(value, str) or not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', value):
         raise ValueError('Godzina musi mieć format HH:MM; koniec może wynosić 24:00.')
@@ -19,10 +22,18 @@ def minutes(value, end=False):
 
 
 def key(value):
+    """Normalize a controller identifier to a canonical UUID string; '*' means all
+    controllers.
+    """
     return ALL if value == ALL else str(uuid.UUID(str(value)))
 
 
 def validate_policy(policy):
+    """Return a normalized copy of a schedule or raise ValueError.
+
+    Missing parts are filled from DEFAULT. Older policies with a single start/end and a
+    day list are expanded to the per-weekday form.
+    """
     if not isinstance(policy, dict) or set(policy)-set(DEFAULT): raise ValueError('Nieprawidłowy harmonogram.')
     p = {**DEFAULT, **policy}
     days=p['days']
@@ -75,6 +86,14 @@ def validate_policy(policy):
 
 
 def available(policies, controller, now=None):
+    """Tell whether the controller may grant access at the given local time.
+
+    An individual policy overrides the global one ('*'); no policy means always open. An
+    invalid stored policy closes the controller instead of opening it.
+
+    Holiday overrides take precedence over the weekly schedule: 'weekend' uses
+    Saturday's hours, 'custom' its own hours, 'workday' the normal weekday.
+    """
     if not policies: return True
     try:
         k=key(controller)
@@ -94,6 +113,8 @@ def available(policies, controller, now=None):
             schedule=p['weekly'][str(current.weekday())]
         if not override and p['holidays']:
             dates=p['calendar'].get(str(current.year))
+            # Without a downloaded calendar for this year holidays cannot be ruled out, so
+            # stay closed.
             if dates is None or current.isoformat() in dates: return False
         if override and override['mode']=='custom':
             return start<=minute<end

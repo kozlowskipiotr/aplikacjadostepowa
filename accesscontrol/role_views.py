@@ -9,7 +9,9 @@ from .zones import ZONES, zone_title
 
 
 class ServicePreview(W.QGroupBox):
+    """Live preview of one or two cameras; letters names the visible ones."""
     def __init__(self,letters='AB'):
+        """Create one caption and image field per letter."""
         super().__init__('Podgląd kamer')
         self.letters=letters
         layout=W.QVBoxLayout(self)
@@ -28,6 +30,10 @@ class ServicePreview(W.QGroupBox):
         self.last=[None,None]
 
     def render(self,snapshots):
+        """Show camera snapshots, redrawing only new frames or after a resize.
+
+        The image is mirrored, as people expect from a mirror.
+        """
         for index,(caption,preview) in enumerate(self.frames):
             snapshot=snapshots[index] if index<len(snapshots) else None
             name=f'Kamera {"AB"[index]}'
@@ -55,9 +61,14 @@ class ServicePreview(W.QGroupBox):
 
 
 class SecurityView(W.QWidget):
+    """Security tab: entry attempts and alerts to acknowledge.
+
+    acknowledge is emitted with the alert id.
+    """
     acknowledge=C.Signal(int)
 
     def __init__(self):
+        """Build filters, both tables and the alert buttons."""
         super().__init__()
         self.zones=dict(ZONES)
         self.attempts=[]
@@ -95,6 +106,7 @@ class SecurityView(W.QWidget):
 
     @staticmethod
     def make_table(headers):
+        """Create a read-only table with single row selection."""
         table=W.QTableWidget(0,len(headers))
         table.setHorizontalHeaderLabels(headers)
         table.setSelectionBehavior(W.QAbstractItemView.SelectRows)
@@ -105,6 +117,7 @@ class SecurityView(W.QWidget):
 
     @staticmethod
     def show_rows(table,rows):
+        """Fill a table with rows of text."""
         table.setRowCount(len(rows))
         for index,row in enumerate(rows):
             for column,text in enumerate(row):
@@ -112,6 +125,7 @@ class SecurityView(W.QWidget):
         table.resizeColumnsToContents()
 
     def set_zones(self,zones):
+        """Update the zone filter, keeping the current choice if it still exists."""
         selected=self.zone_filter.currentData()
         self.zones=dict(zones)
         with C.QSignalBlocker(self.zone_filter):
@@ -124,9 +138,11 @@ class SecurityView(W.QWidget):
         self.render_attempts()
 
     def zone_label(self,zone):
+        """Return a zone's title, also when the zone is unknown."""
         return zone_title(zone,self.zones) if zone is not None else 'Nieustalona'
 
     def set_records(self,attempts,alerts):
+        """Show new attempts and alerts, keeping the selected alert."""
         previous=self.selected_alert()
         self.attempts=attempts
         self.alerts=alerts
@@ -146,6 +162,7 @@ class SecurityView(W.QWidget):
         self.update_confirmation()
 
     def render_attempts(self):
+        """Show the attempts that match both filters."""
         rows=[]
         for attempt in self.attempts:
             result=access_result(attempt)
@@ -159,17 +176,20 @@ class SecurityView(W.QWidget):
         self.show_rows(self.attempt_table,rows)
 
     def selected_alert(self):
+        """Return the selected alert or None."""
         indexes=self.alert_table.selectionModel().selectedRows()
         return self.alerts[indexes[0].row()] if indexes and indexes[0].row()<len(self.alerts) else None
 
     @staticmethod
     def alert_details(alert):
+        """Return alert details as a dict, empty when they are damaged."""
         try:
             data=alert.get('details_json') or {}
             return json.loads(data) if isinstance(data,str) else data
         except (TypeError,ValueError):return {}
 
     def open_evidence(self):
+        """Show the photo from an extended alert, after validating its size and format."""
         alert=self.selected_alert()
         if not alert:return
         details=self.alert_details(alert)
@@ -185,23 +205,30 @@ class SecurityView(W.QWidget):
         layout.addWidget(view);dialog.exec()
 
     def update_confirmation(self):
+        """Enable the buttons according to the selected alert."""
         alert=self.selected_alert()
         details=self.alert_details(alert) if alert else {}
         self.show_evidence.setEnabled(bool(details.get('photo_jpeg_b64')))
         self.confirm.setEnabled(bool(self.writable and alert and alert['id'] is not None and not alert['acknowledged_at']))
 
     def confirm_alert(self):
+        """Request acknowledgement of the selected alert."""
         alert=self.selected_alert()
         if self.confirm.isEnabled() and alert:
             self.acknowledge.emit(alert['id'])
 
 
 class ReceptionView(W.QWidget):
+    """Reception tab: the active call and, next to it, a waiting one.
+
+    Only emits signals; MainWindow performs the actions.
+    """
     action=C.Signal(str)
     waiting_action=C.Signal(str)
     leave_mode=C.Signal()
 
     def __init__(self):
+        """Build both previews and the action buttons."""
         super().__init__()
         layout=W.QVBoxLayout(self)
         self.status=W.QLabel('Oczekiwanie na dzwonek — strefa 1 — Recepcja')
@@ -250,17 +277,21 @@ class ReceptionView(W.QWidget):
         self.set_call(None,False)
 
     def set_reception_mode(self,enabled):
+        """Show the button leaving reception mode when it is active."""
         self.leave_button.setVisible(bool(enabled))
 
     def set_waiting_call(self,call,can_act):
+        """Show or hide the panel of the second, waiting entrance."""
         self.waiting_panel.setVisible(bool(call))
         self.waiting_open.setEnabled(bool(call and can_act))
         self.waiting_security.setEnabled(bool(call and can_act))
 
     def toggle_intercom(self):
+        """Start the conversation, or end it if one is active."""
         self.action.emit('end' if self._intercom_active else 'intercom')
 
     def set_call(self,call,can_act,*,audio_ready=False):
+        """Update the status and buttons for the active call; None means no call."""
         self._intercom_active=bool(call and call.get('intercom'))
         self.preview.setVisible(bool(call))
         self.intercom.setEnabled(bool(call and can_act))

@@ -1,3 +1,4 @@
+"""Conversion of SFace cosine similarity to the 0-100 decision scale."""
 from math import isfinite
 
 # User-approved single-person calibration, not a probability estimate.

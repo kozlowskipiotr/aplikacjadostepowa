@@ -14,6 +14,7 @@ def local_ipv4():
     sock=None
     try:
         sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        # Connecting a UDP socket sends nothing; it only selects the outgoing interface.
         sock.connect(('10.255.255.255',1))
         address=sock.getsockname()[0]
         if address and not address.startswith('127.'):
@@ -34,6 +35,8 @@ DEFAULT_DOORBELL_SOUND = "sounds/doorbell.wav"
 SIMULATION_KEYS = {'simulate_db_failure','simulate_sd_failure','simulate_sd_full','simulate_controller_offline'}
 NEUTRAL_TEMPLATE_LIMIT = 3
 SMILE_TEMPLATE_LIMIT = 2
+# Operational settings used until an administrator saves a revision in SQL. Face thresholds
+# are decision points (0-100, see face_score.py), not probabilities.
 DEFAULT_SETTINGS = {
     "antispoof_threshold": 0.8,
     "face_grant_threshold": 80.0,
@@ -50,6 +53,7 @@ DEFAULT_SETTINGS = {
     "message_display_seconds": 8.0,
     "access_history_retention_years": 5,
 }
+# Permission codes assigned to roles. The codes are stored in SQL: do not rename them.
 PERMISSIONS = {
     "zones.manage": "Create custom access zones",
     "users.zones": "Assign user zones", "controllers.zones": "Assign controller zones",
@@ -65,6 +69,7 @@ PERMISSIONS = {
 }
 
 def effective_settings(saved):
+    """Complete saved settings with defaults added in newer versions."""
     saved=dict(saved)
     if 'pin_block_seconds' not in saved and saved.get('pin_failure_window_seconds')==300:
         saved['pin_failure_window_seconds']=60
@@ -72,15 +77,18 @@ def effective_settings(saved):
 
 
 def resource_path(relative):
+    """Locate a bundled resource, both from source and in a PyInstaller build."""
     return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / relative
 
 def model_directory():
+    """Return the 'models' folder next to the executable or the source tree."""
     # Never use cwd (shortcut Start in) or saved absolute model paths.
     base = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent.parent
     return base / 'models'
 
 
 def load_config():
+    """Read config.json, dropping obsolete keys and session-only simulations."""
     path = APP_DIR / "config.json"
     if not path.exists():
         return {"doorbell_sound_path": DEFAULT_DOORBELL_SOUND}
@@ -97,6 +105,7 @@ def load_config():
     return config
 
 def camera_profile(config, identifier):
+    """Return the saved capture settings for a camera, or an empty dict."""
     profiles = config.get('camera_profiles', {})
     if identifier in profiles:
         return profiles[identifier]
@@ -105,6 +114,7 @@ def camera_profile(config, identifier):
 
 
 def save_config(config):
+    """Write config.json atomically, without obsolete keys and simulations."""
     config = {k:v for k,v in config.items() if k not in ('detector_path','recognizer_path','audible_sound_path') and k not in SIMULATION_KEYS}
     APP_DIR.mkdir(parents=True, exist_ok=True)
     path = APP_DIR / "config.json"
@@ -113,9 +123,14 @@ def save_config(config):
     temporary.replace(path)
 
 def secret_key(config):
+    """Key under which the password for this server, database and login is stored."""
     return f"{config.get('server', '')}/{config.get('database', '')}/{config.get('username', '')}"
 
 def load_password(config):
+    """Return the saved SQL password, or '' for Windows authentication or none saved.
+
+    The local sql-credentials.json file is checked first, then the OS credential vault.
+    """
     if config.get("integrated", True):
         return ""
     path=APP_DIR / "sql-credentials.json"
@@ -127,6 +142,11 @@ def load_password(config):
     return keyring.get_password("FaceAccessControl", secret_key(config)) or ""
 
 def store_password(config, password):
+    """Save the SQL password in sql-credentials.json.
+
+    The file is written atomically but the password in it is NOT encrypted; protection
+    relies on access rights to the user's profile folder.
+    """
     APP_DIR.mkdir(parents=True,exist_ok=True)
     path=APP_DIR / "sql-credentials.json"
     entries=json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -141,5 +161,6 @@ def store_password(config, password):
         temporary.unlink(missing_ok=True)
 
 def store_password_in_vault(config, password):
+    """Save the SQL password in the OS credential vault (Windows Credential Manager)."""
     import keyring
     keyring.set_password("FaceAccessControl", secret_key(config), password)

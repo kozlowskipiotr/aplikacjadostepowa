@@ -7,18 +7,21 @@ import struct
 import threading
 import time
 
+# Frame header in network byte order: packet type (1 byte) and payload length (4 bytes).
 HEADER=struct.Struct('!BI')
 MAX_PAYLOAD=16_004_096
 CONTROL,VIDEO,AUDIO,BELL=1,2,3,4
 
 
 def encode(kind,payload):
+    """Frame a payload for TCP: one byte of type, four bytes of length, then data."""
     if kind not in (CONTROL,VIDEO,AUDIO,BELL) or len(payload)>MAX_PAYLOAD:
         raise ValueError('Nieprawidłowy pakiet interkomu.')
     return HEADER.pack(kind,len(payload))+payload
 
 
 def extract(buffer):
+    """Remove and return all complete packets from the receive buffer."""
     packets=[]
     while len(buffer)>=HEADER.size:
         kind,size=HEADER.unpack_from(buffer)
@@ -32,7 +35,13 @@ def extract(buffer):
 
 
 class IntercomLink:
+    """TCP connection between the controller (listens) and reception (connects).
+
+    Runs in its own thread, reconnects automatically and reports through notify(kind,
+    value), which is called from that thread.
+    """
     def __init__(self,mode,host,port,token,notify):
+        """mode is 'controller' or 'reception'; token is the shared pairing code."""
         self.mode,self.host,self.port,self.token=mode,host,port,token
         self.notify=notify
         self.stop_event=threading.Event()
@@ -43,9 +52,11 @@ class IntercomLink:
         self.thread=threading.Thread(target=self.run,daemon=True)
 
     def start(self):
+        """Start the connection thread."""
         self.thread.start()
 
     def close(self):
+        """Close the sockets and stop the threads."""
         self.stop_event.set()
         self.connected=False
         for sock in (self.socket,self.listener):
@@ -59,6 +70,7 @@ class IntercomLink:
         if discovery and discovery is not threading.current_thread():discovery.join(.6)
 
     def send(self,kind,payload):
+        """Queue a packet; False when disconnected or the queue is full."""
         if not self.connected:
             return False
         try:
@@ -68,9 +80,11 @@ class IntercomLink:
             return False
 
     def command(self,data):
+        """Send a control message as JSON."""
         return self.send(CONTROL,json.dumps(data).encode('utf-8'))
 
     def run(self):
+        """Thread body: accept or open connections until closed."""
         listener=None
         try:
             if self.mode=='controller':
@@ -123,6 +137,10 @@ class IntercomLink:
             if listener: listener.close()
 
     def session(self,sock):
+        """Serve one connection: pair, then exchange packets until it ends.
+
+        Nothing other than the pairing message is accepted before both tokens match.
+        """
         authenticated=False
         buffer=bytearray()
         last_receive=time.monotonic()

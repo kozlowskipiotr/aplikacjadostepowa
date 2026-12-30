@@ -6,7 +6,13 @@ from .face_score import score_percent
 
 
 class FaceConflict(ValueError):
+    """The face resembles other people; the operator may accept this explicitly.
+
+    approval identifies the exact set of matching templates, so consent does not extend
+    to templates added later.
+    """
     def __init__(self, matches):
+        """matches: (user id, name, score, template digest) tuples."""
         super().__init__('Wzorzec twarzy pasuje do innej osoby.')
         self.matches = matches
         self.approval = frozenset((uid, digest) for uid, name, score, digest in matches)
@@ -17,11 +23,19 @@ class DuplicatePerson(ValueError):
 
 
 def name_key(first, last):
+    """Normalize a name for comparison: Unicode form, letter case and spacing."""
     return tuple(' '.join(unicodedata.normalize('NFC', field).casefold().split())
                  for field in (first, last))
 
 
 def check_face_conflicts(embedding, templates, threshold, approved=(), *, person_name, rename=False):
+    """Compare new samples with stored templates and return accepted matching user ids.
+
+    templates yields (user id, first name, last name, embedding bytes). Raises
+    DuplicatePerson when both name and face match, and FaceConflict when the matches
+    differ from the approved set. With rename=True only people with the same name are
+    checked.
+    """
     target_name = name_key(*person_name)
     samples = np.atleast_2d(embedding)
     samples = samples / np.linalg.norm(samples, axis=1, keepdims=True)

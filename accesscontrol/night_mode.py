@@ -2,11 +2,18 @@
 
 
 class ScanImageCheck:
+    """Tracks blocked cameras during one entry attempt.
+
+    The first blocked frame gives 'camera_night_mode'; after 5 s it is confirmed as
+    'camera_scan_obscured'.
+    """
     def __init__(self):
+        """since: when each camera became blocked; confirmed: cameras blocked for 5 s."""
         self.since={}
         self.confirmed=set()
 
     def update(self, snapshots, now):
+        """Process current snapshots and return new (snapshot, event kind) pairs."""
         events=[]
         present=set()
         for snapshot in snapshots:

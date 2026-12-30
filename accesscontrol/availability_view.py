@@ -6,7 +6,9 @@ from .gui_messages import warning
 import copy
 
 class AvailabilityView(W.QWidget):
+    """Schedule tab: weekly hours and holiday exceptions per controller."""
     def __init__(self,window):
+        """Build the form; data is loaded later by refresh()."""
         super().__init__();self.window=window;self.policies={};self.controllers=[];self.holiday_data={}
         self.loaded_backend=None
         root=W.QVBoxLayout(self);root.addWidget(W.QLabel('Harmonogram manipulatora — stały tygodniowy + wyjątki świąteczne'))
@@ -24,20 +26,29 @@ class AvailabilityView(W.QWidget):
         self.holiday_table=W.QTableWidget(0,5);self.holiday_table.setHorizontalHeaderLabels(['Data','Święto','Traktuj jako','Od','Do']);self.holiday_table.horizontalHeader().setStretchLastSection(True);self.holiday_table.setMaximumHeight(230);root.addWidget(self.holiday_table)
         self.holiday_table.cellChanged.connect(self.holiday_changed);bar=W.QHBoxLayout();save=W.QPushButton('Zapisz harmonogram');save.clicked.connect(self.save);bar.addWidget(save);delete=W.QPushButton('Usuń przypisaną regułę');delete.clicked.connect(self.remove);bar.addWidget(delete);root.addLayout(bar)
         self.summary=W.QLabel('');self.summary.setWordWrap(True);root.addWidget(self.summary);self.load_holidays()
+    # Policy targets chosen in the form: ['*'] or a list of controller UUIDs.
     def selected(self):return [ALL] if self.all.isChecked() else [item.data(C.Qt.UserRole) for item in self.targets.selectedItems()]
     def policy(self):
+        """Build a validated policy from the current form values."""
         weekly={str(i):{'enabled':e.isChecked(),'start':s.text().strip(),'end':n.text().strip()} for i,(e,s,n) in enumerate(self.weekly)};days=[i for i,v in enumerate(self.weekly) if v[0].isChecked()];first=weekly['0']
         return validate_policy(dict(days=days,start=first['start'],end=first['end'],holidays=False,calendar={},closed=[],weekly=weekly,holiday_overrides=self.holiday_data))
     def set_policy(self,p):
+        """Fill the form with an existing policy."""
         p=validate_policy(p);self.holiday_data=copy.deepcopy(p.get('holiday_overrides',{}));weekly=p.get('weekly',{})
         for i,(e,s,n) in enumerate(self.weekly):
             v=weekly.get(str(i),{});e.setChecked(v.get('enabled',True));s.setText(v.get('start','00:00'));n.setText(v.get('end','24:00'))
         self.load_holidays()
     def _writable(self):
+        """Return True when the operator may manage settings and the database is online."""
         db=self.window.db
         return bool(db and 'settings.manage' in self.window.permissions
                     and (not hasattr(db,'online') or bool(db.online)))
     def refresh(self):
+        """Load controllers and policies in the background.
+
+        On the first load for a given database the local controller's own policy, if
+        any, is preselected.
+        """
         w=self.window
         if not w.db or w.busy or not self._writable():return
         db,operator=w.db,w.operator
@@ -60,28 +71,36 @@ class AvailabilityView(W.QWidget):
             self.loaded_backend=db
         w.run(lambda:(db.availability_controllers(operator),db.availability_policies(operator)),loaded)
     def show_data(self,data):
+        """Show the controller list and mark which ones have an individual policy."""
         self.controllers,self.policies=data;selected=set(self.selected());self.targets.clear()
         for row in self.controllers:
             cid=key(row['controller_id']);item=W.QListWidgetItem(row['name']+(' — indywidualny' if cid in self.policies else ' — globalny / domyślny'));item.setData(C.Qt.UserRole,cid);self.targets.addItem(item);item.setSelected(cid in selected)
         self.summary.setText(f'Zapisane reguły: {len(self.policies)}.')
     def load_selected(self):
+        """Load the policy of the single selected target into the form."""
         targets=self.selected()
         if len(targets)!=1:return warning(self,'Dostępność','Wybierz jedną regułę do wczytania.')
         self.set_policy(self.policies.get(targets[0],self.policies.get(ALL,DEFAULT)))
     def download(self):
+        """Download Polish public holidays for the selected year (needs internet
+        access).
+        """
         year=int(self.year.currentText())
         def done(items):self.holiday_data[str(year)]=[dict(item,mode='workday') for item in items];self.load_holidays()
         self.window.run(lambda:download_polish_holidays_named(year),done)
     def load_holidays(self):
+        """Show the stored holiday exceptions for the selected year."""
         year=self.year.currentText();items=self.holiday_data.get(year,[]);self.holiday_table.blockSignals(True);self.holiday_table.setRowCount(len(items))
         for r,item in enumerate(items):
             self.holiday_table.setItem(r,0,W.QTableWidgetItem(item['date']));self.holiday_table.setItem(r,1,W.QTableWidgetItem(item.get('name','Święto ustawowe')));combo=W.QComboBox();combo.addItem('Normalny dzień pracy','workday');combo.addItem('Weekend','weekend');combo.addItem('Niestandardowy','custom');combo.setCurrentIndex(combo.findData(item.get('mode','workday')));combo.currentIndexChanged.connect(lambda _,row=r:self.holiday_changed(row,2));self.holiday_table.setCellWidget(r,2,combo);self.holiday_table.setItem(r,3,W.QTableWidgetItem(item.get('start','08:00')));self.holiday_table.setItem(r,4,W.QTableWidgetItem(item.get('end','12:00')))
         self.holiday_table.blockSignals(False);self.summary.setText(f'Rok {year}: {len(items)} świąt. Wybierz normalny dzień, weekend lub własne godziny.')
     def holiday_changed(self,*args):
+        """Copy edited holiday rows from the table back to holiday_data."""
         for r,item in enumerate(self.holiday_data.get(self.year.currentText(),[])):
             combo=self.holiday_table.cellWidget(r,2);item['mode']=combo.currentData() if combo else item.get('mode','workday')
             if self.holiday_table.item(r,3):item['start']=self.holiday_table.item(r,3).text();item['end']=self.holiday_table.item(r,4).text()
     def save(self):
+        """Validate the form and save it for the selected targets."""
         self.window.log('Harmonogram: rozpoczęto zapis.','technical')
         try:p=self.policy();targets=self.selected()
         except Exception as exc:
@@ -89,9 +108,11 @@ class AvailabilityView(W.QWidget):
             return warning(self,'Dostępność',str(exc))
         self._commit(targets,p)
     def remove(self):
+        """Delete the policy assigned to the selected targets."""
         self.window.log('Harmonogram: rozpoczęto usuwanie reguły.','technical')
         self._commit(self.selected(),None)
     def _commit(self,targets,p):
+        """Save (or delete when p is None) and confirm success by reading the data back."""
         w=self.window
         if not targets:
             w.log('Harmonogram: brak wybranego manipulatora — nic nie zapisano.','error')

@@ -10,15 +10,21 @@ PROTOCOL='FaceAccessControl-LAN-1'
 
 
 def signature(token,kind,nonce,port):
+    """HMAC-SHA256 of a discovery message, keyed with the pairing code."""
     return hmac.new(token.encode(),f'{PROTOCOL}|{kind}|{nonce}|{port}'.encode(),hashlib.sha256).hexdigest()
 
 
 def packet(token,kind,nonce,port):
+    """Build a signed 'probe' or 'reply' datagram."""
     return json.dumps(dict(protocol=PROTOCOL,kind=kind,nonce=nonce,port=port,
                            signature=signature(token,kind,nonce,port))).encode()
 
 
 def verified(data,token,kind,port,nonce=None):
+    """Return the nonce of a correctly signed datagram, otherwise None.
+
+    Passing nonce additionally requires the reply to match that particular probe.
+    """
     try:
         msg=json.loads(data)
         if not isinstance(msg,dict) or msg.get('protocol')!=PROTOCOL or msg.get('kind')!=kind or msg.get('port')!=port:return None
@@ -31,6 +37,7 @@ def verified(data,token,kind,port,nonce=None):
 
 
 def serve_discovery(port,token,stop_event,notify):
+    """Controller side: answer valid probes until stop_event is set."""
     try:
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
             sock.bind(('',port))
@@ -45,6 +52,10 @@ def serve_discovery(port,token,stop_event,notify):
 
 
 def _default_targets():
+    """Broadcast addresses to probe.
+
+    Assumes /24 networks when deriving a subnet broadcast from a local address.
+    """
     targets={'255.255.255.255','127.0.0.1'}
     try:
         addresses={item[4][0] for item in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET)}
@@ -58,6 +69,10 @@ def _default_targets():
 
 
 def discover(port,token,stop_event,timeout=2,targets=None):
+    """Reception side: return the IP address of the first controller that answers.
+
+    Probes are repeated every 0.5 s. Raises ConnectionError after the timeout.
+    """
     targets=_default_targets() if targets is None else targets
     nonce=secrets.token_hex(16)
     deadline=time.monotonic()+timeout

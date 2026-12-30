@@ -4,6 +4,12 @@ import numpy as np
 
 
 def inspect_frame(frame, box):
+    """Look for quality problems and for a rectangular border around the face.
+
+    Returns quality_issue (or None) and border_box, the smallest enclosing
+    quadrilateral, which may be the edge of a photo or a screen. border_box is given in
+    fractions of the image size.
+    """
     height, width = frame.shape[:2]
     x, y, w, h = map(float, box)
     if not np.isfinite(box).all() or w <= 0 or h <= 0:
@@ -81,15 +87,23 @@ def inspect_frame(frame, box):
 
 
 def overlap(a,b):
+    """Return the intersection over union of two (x, y, width, height) boxes."""
     intersection = max(0,min(a[0]+a[2],b[0]+b[2])-max(a[0],b[0]))*max(0,min(a[1]+a[3],b[1]+b[3])-max(a[1],b[1]))
     return intersection/(a[2]*a[3]+b[2]*b[3]-intersection+1e-9)
 
 
 class PresentationCheck:
+    """Confirms a suspicious border only when it stays in place across frames."""
     def __init__(self):
+        """Start with no samples; state is kept separately for each camera."""
         self.samples = {}
 
     def update(self, observation, frame, timestamp):
+        """Inspect the face in a new frame and return the findings.
+
+        A border is confirmed after three samples over at least 0.3 s for the same
+        person and roughly the same position.
+        """
         cid = observation['camera_id']
         if observation['result'] != 'face':
             self.samples.pop(cid,None)

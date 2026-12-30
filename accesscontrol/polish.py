@@ -185,6 +185,7 @@ LABELS.update({
 
 
 def label(value):
+    """Return the Polish label of an identifier, or the identifier itself."""
     return LABELS.get(str(value),str(value))
 
 
@@ -209,6 +210,10 @@ def display_timestamp(value):
 
 
 def details_text(value):
+    """Render event details (JSON, dict, list or a value) as readable Polish text.
+
+    Embedded alert photos are left out.
+    """
     if isinstance(value, datetime):
         return display_timestamp(value)
     if isinstance(value,str):
@@ -235,6 +240,7 @@ def details_text(value):
 
 
 def error_text(error):
+    """Translate a known error to Polish; other errors keep their original text."""
     text=str(error)
     if text in ERRORS:
         return ERRORS[text]

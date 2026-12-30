@@ -8,17 +8,23 @@ import hashlib
 
 
 def pin_verifier(pin):
+    """Check the 8-digit service PIN and return its hash for the configuration."""
     if not re.fullmatch(r'[0-9]{8}',pin): raise ValueError('PIN serwisowy musi składać się z 8 cyfr.')
     validate_pin(pin)
     return HASHER.hash(pin)
 
 
 def service_guard(controller):
+    """Return the service PIN lockout of a controller, separate from the entry PIN one."""
     identity=hashlib.sha256(str(controller).casefold().encode()).hexdigest()
     return PinGuard(PinGuardStore(APP_DIR/'service_pin_security'/identity,identity))
 
 
 def verify_service_pin(encoded,pin,guard):
+    """Return 'accepted', 'invalid', 'locked' (just now) or 'already_locked'.
+
+    Three wrong PINs within 60 s block the service PIN for 60 s.
+    """
     if guard.blocked(): return 'already_locked'
     if encoded and re.fullmatch(r'[0-9]{8}',pin) and verify_pin(encoded,pin): return 'accepted'
     _,locked=guard.failure(3,60,60)
@@ -26,6 +32,10 @@ def verify_service_pin(encoded,pin,guard):
 
 
 def evidence(snapshots):
+    """Return a reduced JPEG of the first available frame for an extended alert.
+
+    The photo is limited to 640 px and 160 kB so that it fits in event details.
+    """
     import cv2
     for item in snapshots:
         frame=item.get('frame')
@@ -41,6 +51,10 @@ def evidence(snapshots):
 
 
 def expanded_alert(details, enabled, capture):
+    """Add a photo to alert details when extended alerts are enabled.
+
+    A failed photo never prevents the alert itself.
+    """
     details=dict(details)
     if not enabled or details.get('extended_alert'): return details
     details.update(extended_alert=True, simulation=True)

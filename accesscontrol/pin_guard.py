@@ -8,13 +8,16 @@ from cryptography.fernet import Fernet, InvalidToken
 
 
 class PinGuardStore:
+    """Encrypted file with the PIN failure state of one controller."""
     def __init__(self,root,identity,cipher=None):
+        """identity binds the file to its controller; cipher replaces the vault key."""
         self.root=Path(root)
         self.path=self.root/'state.enc'
         self.identity=identity
         self.cipher=cipher
 
     def _ready(self):
+        """Obtain the encryption key from the OS vault, creating it on first use."""
         if self.cipher is not None: return
         import keyring
         service='FaceAccessControl.PIN-guard'
@@ -26,6 +29,7 @@ class PinGuardStore:
         self.cipher=Fernet(key.encode('ascii'))
 
     def read(self):
+        """Return the stored state; raises OSError if it is unreadable or tampered with."""
         try:
             self._ready()
             if not self.path.exists():
@@ -40,6 +44,7 @@ class PinGuardStore:
             raise OSError('Cannot read encrypted PIN throttle') from exc
 
     def write(self,state):
+        """Encrypt and atomically replace the stored state."""
         try:
             self._ready()
             self.root.mkdir(parents=True,exist_ok=True)
@@ -58,15 +63,22 @@ class PinGuardStore:
 class PinGuard:
     """Caller serializes check/failure with the controller's existing RLock."""
     def __init__(self,store,clock=time.time):
+        """clock is replaceable for tests."""
         self.store=store
         self.clock=clock
 
     def _state(self):
+        """Return (state, current time).
+
+        Time never goes below last_seen, so turning the system clock back does not
+        disturb the counting.
+        """
         state=self.store.read()
         now=max(float(self.clock()),state['last_seen'])
         return state,now
 
     def blocked(self):
+        """Return True while PIN entry is blocked; raises OSError if that is unknown."""
         state,now=self._state()
         if state['blocked_until']>now:
             return True
@@ -79,6 +91,7 @@ class PinGuard:
         return False
 
     def failure(self,limit,window,block_seconds):
+        """Record a wrong PIN and return (failures in the window, block triggered)."""
         state,now=self._state()
         if state['blocked_until']>now:
             return 0,False

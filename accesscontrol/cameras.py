@@ -13,6 +13,11 @@ DIRECTSHOW_LOCK=threading.RLock()
 
 
 def detect_devices():
+    """List connected cameras with index, name and a stable identifier.
+
+    On Windows the identifier is the DirectShow name plus an ordinal for identical
+    models, so it survives index changes. Elsewhere indexes 0-5 are probed.
+    """
     if sys.platform=='win32':
         with DIRECTSHOW_LOCK:
             import comtypes
@@ -36,7 +41,14 @@ def detect_devices():
 
 
 class Camera:
+    """One camera with its own capture thread, which reconnects after failures.
+
+    Other threads read only the last published frame through snapshot().
+    """
     def __init__(self, device):
+        """Start capturing immediately. device needs 'id', 'index', 'name' and
+        'identifier'.
+        """
         self.device=dict(device,capture=dict(device.get('capture',{})))
         self._lock=threading.Lock()
         self._stop=threading.Event()
@@ -56,6 +68,7 @@ class Camera:
         self.thread.start()
 
     def configure(self, settings):
+        """Request new capture settings; the capture thread applies them."""
         with self._lock:
             if settings != self.device.get('capture', {}):
                 self.device=dict(self.device, capture=dict(settings))
@@ -64,6 +77,7 @@ class Camera:
                 self.frame=None
 
     def _apply(self, cap, settings):
+        """Apply settings on the capture thread and publish what the driver accepted."""
         with self._lock:
             self.frame=None
         actual, autofocus, warning=configure_capture(cap, settings, self.actual_mode)
@@ -74,6 +88,9 @@ class Camera:
             self.configuring=self._pending_settings is not None
 
     def _run(self):
+        """Capture loop: open the camera, publish frames and retry every second on
+        failure.
+        """
         com_initialized=False
         if sys.platform=='win32':
             try:
@@ -175,19 +192,23 @@ class Camera:
         return result
 
     def stop(self):
+        """Ask the capture thread to finish; does not wait for it."""
         self._stop.set()
 
 
 def sface_model_identifier(recognizer_path):
+    """Identify a recognition model by content, so templates never mix between models."""
     return 'sface-sha256:' + hashlib.sha256(Path(recognizer_path).read_bytes()).hexdigest()
 
 
 class FaceEngine:
+    """YuNet face detection and SFace recognition behind one lock."""
     # Laptop cameras often produce a soft but still usable face box. The
     # recognition score and anti-spoof checks remain the access gates.
     DETECTION_SCORE_THRESHOLD = 0.72
 
     def __init__(self, detector_path, recognizer_path):
+        """Load both ONNX models; raises FileNotFoundError when one is missing."""
         for path in (detector_path,recognizer_path):
             if not Path(path).is_file():
                 raise FileNotFoundError('Download the YuNet and SFace models first (python download_models.py).')
@@ -197,10 +218,16 @@ class FaceEngine:
         self.lock=threading.Lock()
 
     def extract(self, frame):
+        """Return (face count, embedding); see extract_details()."""
         count,embedding,_=self.extract_details(frame)
         return count,embedding
 
     def extract_details(self, frame, *, enrollment=False):
+        """Detect faces and return (count, embedding, boxes).
+
+        The embedding is a unit-length vector, produced only when exactly one face is
+        visible; otherwise it is None.
+        """
         with self.lock:
             self.detector.setInputSize((frame.shape[1],frame.shape[0]))
             # Enrollment favors finding a usable face. Template quality is still
@@ -228,6 +255,13 @@ class FaceEngine:
         return self.extract_details(frame,enrollment=True)
 
     def observe(self, frame, camera_id, templates, settings):
+        """Compare the face in a frame with all templates and describe the best match.
+
+        'result' is 'no_face', 'multiple_faces' or 'face'. For a face the observation
+        also carries the best user, score, similar users (alternative_ids) and an
+        'ambiguous' flag. It makes no access decision; that is done in
+        rules.decide_face().
+        """
         count,embedding,boxes=self.extract_details(frame)
         obs=dict(camera_id=camera_id,face_count=count,result='multiple_faces' if count>1 else 'no_face')
         if embedding is None:
@@ -241,12 +275,14 @@ class FaceEngine:
             if norm>0:
                 cosine=float(np.dot(embedding,known/norm))
                 uid=person['user_id']
+                # A person may have several templates; only the best one counts.
                 if uid not in best_by_user or cosine>best_by_user[uid][0]:
                     best_by_user[uid]=(cosine,person)
         scores=sorted(best_by_user.values(),key=lambda x:x[0],reverse=True)
         obs.update(result='face',user_id=None,score=0.0,box=boxes[0])
         if scores:
             cosine,person=scores[0]
+            # Other people who also match well enough that the face alone cannot decide.
             obs['alternative_ids'] = [
                 p['user_id'] for s,p in scores[1:]
                 if p['user_id'] != person['user_id']
@@ -259,6 +295,7 @@ class FaceEngine:
 
 
 def quality_suspicion(frame):
+    """Return True when the image has so little detail that focus or lens is suspect."""
     grey=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
     return float(cv2.Laplacian(grey,cv2.CV_64F).var())<20.0
 

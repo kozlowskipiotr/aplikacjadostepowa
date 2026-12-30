@@ -11,11 +11,18 @@ from .gui_messages import set_message, style_warning
 
 
 class PreviewBus(C.QObject):
+    """Carries inference results from a worker thread to the GUI thread."""
     ready=C.Signal(object)
 
 
 class EnrollmentDialog(W.QDialog):
+    """Dialog that scans a face and saves it for a new or an existing person.
+
+    With person=None it creates a person: name and PIN are checked first, and only then
+    is scanning enabled.
+    """
     def __init__(self,parent,service,person=None):
+        """Build the form and start the preview and analysis timers."""
         super().__init__(parent)
         self.service=service
         self.person=person
@@ -23,6 +30,8 @@ class EnrollmentDialog(W.QDialog):
         self.db=parent.db
         self.operator=parent.operator
         self.ready_to_scan=not creating
+        # Incremented on every reset so that late worker results can be recognized and
+        # dropped.
         self.generation=0
         self.saving=False
         self.captured=None
@@ -119,6 +128,7 @@ class EnrollmentDialog(W.QDialog):
         self.request_sample()
 
     def data_changed(self):
+        """Require the data to be checked again after any edit of name or PIN."""
         self.ready_to_scan=False
         self.reset_capture()
         self.preview.setText('Skanowanie rozpocznie się po sprawdzeniu danych.')
@@ -126,6 +136,7 @@ class EnrollmentDialog(W.QDialog):
         self.verify.setEnabled(bool(self.first.text().strip() and self.last.text().strip() and self.pin.text()))
 
     def check_data(self):
+        """Validate name and PIN and check in the database that the PIN is free."""
         if not self.first.text().strip() or not self.last.text().strip():
             set_message(self.status,'Podaj imię i nazwisko.',error=True)
             return
@@ -156,6 +167,7 @@ class EnrollmentDialog(W.QDialog):
         self.parent().run(check,checked,exclusive=False)
 
     def reset_capture(self):
+        """Discard the current scan; results already in progress will be ignored."""
         self.generation+=1
         self.scan=None
         self.scan_progress.hide()
@@ -170,6 +182,7 @@ class EnrollmentDialog(W.QDialog):
         self.preview.clear()
 
     def request_sample(self):
+        """Start analysis of one frame in a worker, unless one is already running."""
         if self.closed or self.inflight or not self.ready_to_scan or self.saving:
             return
         self.advance_scan(time.monotonic())
@@ -190,6 +203,10 @@ class EnrollmentDialog(W.QDialog):
 
     @C.Slot(object)
     def show_sample(self,sample):
+        """Handle an analysed frame: feed the scan and update messages and the button.
+
+        Samples from an earlier generation or another camera are ignored.
+        """
         self.inflight=False
         if (self.closed or self.saving or not self.ready_to_scan or sample.get('generation',self.generation)!=self.generation
                 or sample['camera_id']!=self.camera.currentData()):
@@ -247,6 +264,7 @@ class EnrollmentDialog(W.QDialog):
         self.preview.setPixmap(G.QPixmap.fromImage(image))
 
     def capture_face(self):
+        """Begin a guided scan, provided a fresh frame with exactly one face exists."""
         if not self.ready_to_scan or self.saving or self.scan is not None:
             return
         sample=self.candidate
@@ -271,6 +289,11 @@ class EnrollmentDialog(W.QDialog):
         self.request_sample()
 
     def advance_scan(self,now):
+        """Move from the neutral phase to the smile phase, or finish the scan.
+
+        Called before every sample. The scan succeeds with neutral templates alone;
+        smile templates are optional.
+        """
         scan=self.scan
         if scan is None or now<scan.deadline:
             return
@@ -294,10 +317,16 @@ class EnrollmentDialog(W.QDialog):
         self.parent().log(f'Rejestracja twarzy: przygotowano do zapisu {count} wzorców.','success')
 
     def accept(self):
+        """Save instead of simply closing; the dialog closes after a successful save."""
         if self.ready_to_scan and self.captured is not None and not self.saving:
             self.save_capture()
 
     def save_capture(self,approved=()):
+        """Save the person and templates in a worker thread.
+
+        approved holds the conflicts already accepted by the operator, see
+        confirm_conflict().
+        """
         self.saving=True
         self.setEnabled(False)
         set_message(self.saved,'Sprawdzanie i zapisywanie wzorca…')
@@ -328,6 +357,7 @@ class EnrollmentDialog(W.QDialog):
         self.parent().run(work,finished,exclusive=False)
 
     def confirm_conflict(self,conflict):
+        """Show similar people and return True if the operator knowingly accepts them."""
         prompt=W.QMessageBox(self)
         prompt.setWindowTitle('Podobna twarz w bazie')
         prompt.setIcon(W.QMessageBox.Warning)
@@ -349,16 +379,19 @@ class EnrollmentDialog(W.QDialog):
         return prompt.clickedButton() is confirm and consent.isChecked()
 
     def reject(self):
+        """Cancel, unless saving is in progress."""
         if not self.saving:
             super().reject()
 
     def closeEvent(self,event):
+        """Block closing the window while saving is in progress."""
         if self.saving:
             event.ignore()
         else:
             super().closeEvent(event)
 
     def stop_preview(self,*_):
+        """Stop both timers and drop captured frames when the dialog finishes."""
         self.closed=True
         self.scan=None
         self.timer.stop()

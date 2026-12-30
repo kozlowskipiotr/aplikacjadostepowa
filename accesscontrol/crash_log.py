@@ -10,6 +10,10 @@ _trace=None
 
 
 def install():
+    """Send native crashes and unhandled exceptions of all threads to crash.log.
+
+    Calling it again has no effect.
+    """
     global _trace
     if _trace is not None: return
     APP_DIR.mkdir(parents=True, exist_ok=True)

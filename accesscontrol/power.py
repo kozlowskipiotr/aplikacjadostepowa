@@ -7,6 +7,7 @@ POWER_EVENTS={'emergency_power':'warning','primary_power_restored':'info',
               'battery_monitoring':'warning','battery_critical':'error'}
 
 class SystemPowerStatus(ctypes.Structure):
+    """Mirrors the Windows SYSTEM_POWER_STATUS structure."""
     _fields_ = [('ACLineStatus', ctypes.c_ubyte),
                 ('BatteryFlag', ctypes.c_ubyte),
                 ('BatteryLifePercent', ctypes.c_ubyte),
@@ -39,6 +40,7 @@ def read_ac_power():
 
 
 def power_event_details(kind,observed_at,percent=None,simulated=False):
+    """Validate a power event and build the details stored with it."""
     if kind not in POWER_EVENTS:
         raise ValueError('Unknown power event')
     if percent is not None and (type(percent) is not int or not 0<=percent<=100):
@@ -51,13 +53,16 @@ def power_event_details(kind,observed_at,percent=None,simulated=False):
 
 
 class PowerMonitor:
+    """Turns periodic power readings into one-off events."""
     def __init__(self):
+        """Start with the power source unknown."""
         self.previous=None
         self.monitor_sent=False
         self.critical_sent=False
         self.simulation_started=None
 
     def update(self,on_ac):
+        """Return an event when the source changes between mains and battery, else None."""
         if on_ac is None or on_ac==self.previous:
             return None
         previous=self.previous
@@ -67,6 +72,11 @@ class PowerMonitor:
         return None
 
     def poll(self,on_ac,percent,monitor=50,critical=20,simulate=False,now=None):
+        """Return new (event kind, battery percent, simulated) tuples for a reading.
+
+        Each battery threshold is reported once per outage. In simulation the monitoring
+        alert comes at once and the critical one 5 s later.
+        """
         now=time.monotonic() if now is None else now
         result=[]
         transition=self.update(on_ac)
