@@ -1,3 +1,7 @@
+## Nieopublikowane
+
+- Naprawiono przerwanie próby wejścia błędem `antispoof` (`scan_failed`), gdy po prośbie „Uśmiechnij się” kamera na chwilę traciła twarz albo obraz był nieostry. Próba kończy się teraz zwykłą decyzją, a po utracie twarzy uśmiech trzeba pokazać ponownie.
+
 ## 1.4.61
 
 - Zapisuj hasło SQL w AppData po udanym logowaniu. Checkbox steruje dodatkowym zapisem w Menedżerze poświadczeń.
