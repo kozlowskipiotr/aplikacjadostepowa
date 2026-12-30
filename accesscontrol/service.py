@@ -165,7 +165,7 @@ class AccessService:
             pad_seen=False
             pad_uncertain=False
             smile_challenge=False
-            smile_seen=False
+            smile_seen=set()
             uncertain_samples=0
             verified=False
             while time.monotonic()<deadline and not self.cancel.is_set():
@@ -184,6 +184,9 @@ class AccessService:
                             obs['presentation']=dict(camera_id=cid,**inspection)
                         if inspection.get('quality_issue'):
                             obs['result']=inspection['quality_issue']
+                        if obs['result']!='face':
+                            # Whoever appears next on this camera has to smile again.
+                            smile_seen.discard(cid)
                         if obs['result']=='face':
                             pad_seen=True
                             obs['antispoof']=self.antispoof.evaluate(frame,obs['box'],settings.get('antispoof_threshold',0.8))
@@ -203,7 +206,7 @@ class AccessService:
                             if smile_challenge:
                                 _,smile_width=analyze_enrollment_frame(frame,obs['box'])
                                 if smile_width:
-                                    smile_seen=True
+                                    smile_seen.add(cid)
                                     obs['smile_challenge']=True
                             # A confirmed physical border is a presentation
                             # attack signal even when PAD incorrectly says live.
@@ -220,7 +223,7 @@ class AccessService:
                                     pad_stop_at=time.monotonic()+(0.25 if not progress else 0.5)
                         gate_obs=obs
                         if smile_seen and obs.get('antispoof',{}).get('state') not in ('live','spoof'):
-                            gate_obs=dict(obs,antispoof=dict(obs['antispoof'],state='live'))
+                            gate_obs=dict(obs,antispoof=dict(obs.get('antispoof',{}),state='live'))
                         obs['pad_verified']=gate.update(gate_obs,stamp)
                         observations.append(obs)
                         seen[cid]=obs

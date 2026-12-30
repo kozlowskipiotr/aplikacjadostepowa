@@ -77,3 +77,53 @@ def test_quality_waits_for_focus_then_retries_and_can_recover(monkeypatch):
     snapshot=s.cameras[0].snapshot
     s.cameras[0].snapshot=lambda *a:dict(snapshot(),frame=np.full((480,640,3),128,np.uint8) if now[0]<100.3 else scene(False))
     assert s.scan()['outcome']=='granted'
+
+
+def make_smile_service(monkeypatch,observe,seconds=3.0,cameras=1):
+    """Uncertain liveness, a smile in every face frame, and observe(time, camera) results."""
+    from accesscontrol import service as module
+    s,now,records=make_service(monkeypatch,scene(False),BOX,'uncertain')
+    s.db.settings=lambda:(1,dict(DEFAULT_SETTINGS,scan_timeout_seconds=seconds))
+    s.config={'single_camera_test':cameras==1}
+    s.cameras=[SimpleNamespace(snapshot=lambda *args,cid=cid,**kwargs:dict(frame=scene(False),device={'id':cid},state='online',timestamp=now[0]))
+               for cid in range(1,cameras+1)]
+    s.engine.observe=lambda frame,cid,*args:dict(observe(now[0]-100.0,cid),camera_id=cid)
+    monkeypatch.setattr(module,'analyze_enrollment_frame',lambda *args:(100.0,40))
+    return s,records
+
+
+STRANGER=dict(result='face',user_id=None,score=20.0,box=BOX)
+EMPLOYEE=dict(result='face',user_id=7,status='active',score=95.0,box=BOX)
+NO_FACE=dict(result='no_face',face_count=0)
+
+
+@pytest.mark.parametrize('lost',[NO_FACE,dict(STRANGER,box=(0,20,600,440))])
+def test_stranger_losing_face_after_smile_is_denied_without_pin(monkeypatch,lost):
+    # Test 7: the frame after "Uśmiechnij się" had no liveness result and raised KeyError.
+    s,records=make_smile_service(monkeypatch,lambda t,cid:lost if .4<t<.7 else STRANGER)
+    events=[]
+    assert s.scan(events.append)==dict(outcome='denied',reason='unknown_person')
+    assert events[0][0]=='smile_challenge'
+    assert s.pending is None and len(records)==1
+    with pytest.raises(ValueError): s.submit_pin('5937')
+
+
+def test_face_gone_after_smile_ends_with_retry(monkeypatch):
+    s,records=make_smile_service(monkeypatch,lambda t,cid:STRANGER if t<.4 else NO_FACE)
+    result=s.scan(lambda event:None)
+    assert result['outcome']=='retry' and s.pending is None and len(records)==1
+
+
+def test_second_camera_without_face_does_not_break_smile_challenge(monkeypatch):
+    s,records=make_smile_service(monkeypatch,lambda t,cid:STRANGER if cid==1 else NO_FACE,cameras=2)
+    assert s.scan(lambda event:None)==dict(outcome='denied',reason='unknown_person')
+    assert s.pending is None and len(records)==1
+
+
+def test_smile_is_not_carried_over_to_a_face_shown_after_a_gap(monkeypatch):
+    from accesscontrol import service as module
+    s,records=make_smile_service(monkeypatch,lambda t,cid:STRANGER if t<.4 else NO_FACE if t<.7 else EMPLOYEE)
+    smiles=iter([40])
+    monkeypatch.setattr(module,'analyze_enrollment_frame',lambda *args:(100.0,next(smiles,0)))
+    assert s.scan(lambda event:None)==dict(outcome='retry',reason='smile_required')
+    assert s.pending is None
